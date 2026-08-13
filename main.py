@@ -1,0 +1,475 @@
+import math
+import os
+import shutil
+from typing import Dict
+import asyncio
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile
+from sqlalchemy.orm import Session
+import models, schemas
+from database import SessionLocal, engine
+from datetime import datetime
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+import auth
+import jwt
+from sqlalchemy import func
+# Idi Swagger UI ki login ekkada undo chepthundi
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
+# Idi run avvagane, okavela DB lo tables lekapothe idhe create chestundi
+models.Base.metadata.create_all(bind=engine)
+
+app = FastAPI(title="Tenali Gig Platform API")
+
+# Uploads save cheyadaniki oka folder create chestunnam
+os.makedirs("static/uploads", exist_ok=True)
+
+# Active partner connections track cheyadaniki manager
+class ConnectionManager:
+    def __init__(self):
+        # Ee dictionary lo {partner_id: websocket_connection} store chestham
+        self.active_connections: Dict[int, WebSocket] = {}
+
+    async def connect(self, websocket: WebSocket, partner_id: int):
+        await websocket.accept()
+        self.active_connections[partner_id] = websocket
+        print(f"Partner {partner_id} connected for live alerts!")
+
+    def disconnect(self, partner_id: int):
+        if partner_id in self.active_connections:
+            del self.active_connections[partner_id]
+            print(f"Partner {partner_id} disconnected!")
+
+    async def send_personal_message(self, message: dict, partner_id: int):
+        # Partner online lo unte notification vellipothundi
+        if partner_id in self.active_connections:
+            websocket = self.active_connections[partner_id]
+            await websocket.send_json(message)
+
+manager = ConnectionManager()
+
+# WebSocket Endpoint (App ee link ki connect avthundi)
+@app.websocket("/ws/notifications/{partner_id}")
+async def websocket_endpoint(websocket: WebSocket, partner_id: int):
+    await manager.connect(websocket, partner_id)
+    try:
+        while True:
+            # Connection open ga unchadaniki chinna loop
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        manager.disconnect(partner_id)
+
+
+# Database session get cheskodaniki function
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# Token valid ah kadda check chese function (Idi paina undali)
+def get_current_user_token(token: str = Depends(oauth2_scheme)):
+    try:
+        payload = jwt.decode(token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
+        return payload
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid token. Please login again.")
+
+@app.get("/")
+def read_root():
+    return {"message": "Welcome to Tenali Gig Platform API! The backend is live."}
+
+# Login API Endpoint
+@app.post("/login", response_model=schemas.Token)
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    # Swagger UI lo 'username' field untundi, andulo manam phone number istham
+    user = db.query(models.User).filter(models.User.phone == form_data.username).first()
+    
+    if not user:
+        raise HTTPException(status_code=400, detail="User not found with this phone number")
+        
+    # Partner profile nunchi training status techukuntunnam
+    training_status = False
+    if user.role == "PARTNER":
+        partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user.id).first()
+        if partner:
+            training_status = partner.is_training_completed
+
+    # Token generate chesthunnam (user_id, role, training_status anni token lo peduthunnam)
+    access_token = auth.create_access_token(
+        data={
+            "sub": str(user.id), 
+            "role": user.role, 
+            "training_completed": training_status
+        }
+    )
+    return {"access_token": access_token, "token_type": "bearer"}
+
+# Create User API Endpoint
+@app.post("/users/", response_model=schemas.UserResponse)
+def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
+    # SQL Loki kotha user ni add chesthunnam
+    db_user = models.User(phone=user.phone, role=user.role)
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+    return db_user
+
+
+@app.get("/users/{user_id}", response_model=schemas.UserResponse)
+def get_user(user_id: int, db: Session = Depends(get_db)):
+    # DB లో ఆ ID తో ఉన్న యూజర్ ని వెతకడం
+    db_user = db.query(models.User).filter(models.User.id == user_id).first()
+    
+    # ఒకవేళ యూజర్ లేకపోతే ఎర్రర్ చూపించడం
+    if db_user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+        
+    return db_user
+
+# Cascading Dispatch Algorithm (with Campus Gig Logic)
+async def dispatch_shift_notifications(
+    shift_id: int,
+    merchant_lat: float,
+    merchant_lng: float,
+    is_campus_only: bool = False,
+    target_college: str = None
+):
+    db = SessionLocal()
+    try:
+        partners = db.query(models.PartnerProfile).filter(models.PartnerProfile.is_online == True).all()
+
+        # Wave 1: 0 to 20 km check
+        for p in partners:
+            # --- CAMPUS GIG FILTER LOGIC ---
+            if is_campus_only:
+                if not p.is_student or p.college_name != target_college:
+                    continue
+
+            dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat), float(p.lng))
+            if dist <= 20.0:
+                message = {
+                    "title": f"New Campus Job at {target_college}! 🎓" if is_campus_only else "New Job Alert! 🔔",
+                    "shift_id": shift_id,
+                    "distance": round(dist, 2),
+                    "message": "Exclusive gig for students!" if is_campus_only else "New shift available near you!"
+                }
+                await manager.send_personal_message(message, p.user_id)
+
+        await asyncio.sleep(60)
+
+        db.commit()
+        shift = db.query(models.Shift).filter(models.Shift.id == shift_id).first()
+
+        if shift and shift.status == "OPEN":
+            # Wave 2: 20 to 40 km check
+            for p in partners:
+                if is_campus_only:
+                    if not p.is_student or p.college_name != target_college:
+                        continue
+
+                dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat), float(p.lng))
+                if 20.0 < dist <= 40.0:
+                    message = {
+                        "title": f"Expanded Campus Alert! 🚀" if is_campus_only else "Expanded Job Alert! 🚀",
+                        "shift_id": shift_id,
+                        "distance": round(dist, 2),
+                        "message": "High demand! New shift available in 40km radius!"
+                    }
+                    await manager.send_personal_message(message, p.user_id)
+    finally:
+        db.close()
+
+# Create Shift API Endpoint (Updated with Campus Logic)
+@app.post("/shifts/", response_model=schemas.ShiftResponse)
+def create_shift(
+    shift: schemas.ShiftCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    db_shift = models.Shift(
+        merchant_id=shift.merchant_id,
+        role_category=shift.role_category,
+        pay_rate=shift.pay_rate,
+        start_time=shift.start_time,
+        end_time=shift.end_time,
+        status="OPEN",
+        is_campus_only=shift.is_campus_only,
+        target_college=shift.target_college
+    )
+    db.add(db_shift)
+    db.commit()
+    db.refresh(db_shift)
+
+    # Ivi kotha coordinates (Partner vi, merchant vi same isthunnam)
+    merchant_lat = 16.4419
+    merchant_lng = 80.6225
+
+    background_tasks.add_task(
+        dispatch_shift_notifications,
+        db_shift.id,
+        merchant_lat,
+        merchant_lng,
+        db_shift.is_campus_only,
+        db_shift.target_college
+    )
+
+    return db_shift
+
+# --- CREATE OR UPDATE PARTNER PROFILE API ---
+@app.post("/partner/profile/")
+def create_or_update_partner_profile(
+    profile: schemas.PartnerProfileCreate,
+    db: Session = Depends(get_db),
+    token_data: dict = Depends(get_current_user_token)
+):
+    # Only partners matrame ee API vadali
+    if token_data.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Only partners can create/update their profile!")
+        
+    partner_id = int(token_data.get("sub"))
+    
+    # Profile already unda leda check chestunnam
+    db_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    
+    if db_profile:
+        # Unte update chestham
+        db_profile.lat = profile.lat
+        db_profile.lng = profile.lng
+        db_profile.is_online = profile.is_online
+        db_profile.college_name = profile.college_name
+        db_profile.is_student = profile.is_student
+        db_profile.student_id_url = profile.student_id_url
+    else:
+        # Lekapothe kothadi create chestham
+        db_profile = models.PartnerProfile(
+            user_id=partner_id,
+            lat=profile.lat,
+            lng=profile.lng,
+            is_online=profile.is_online,
+            college_name=profile.college_name,
+            is_student=profile.is_student,
+            student_id_url=profile.student_id_url
+        )
+        db.add(db_profile)
+        
+    db.commit()
+    db.refresh(db_profile)
+    return db_profile
+
+# --- CREATE OR UPDATE MERCHANT PROFILE API ---
+@app.post("/merchant/profile/", response_model=schemas.MerchantProfileResponse)
+def create_or_update_merchant_profile(
+    profile: schemas.MerchantProfileCreate,
+    db: Session = Depends(get_db),
+    token_data: dict = Depends(get_current_user_token)
+):
+    if token_data.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only merchants can create/update merchant profile!")
+        
+    merchant_id = int(token_data.get("sub"))
+    
+    # Check if profile already exists
+    db_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+    
+    if db_profile:
+        # Update existing profile
+        db_profile.business_name = profile.business_name
+        db_profile.address = profile.address
+        db_profile.business_type = profile.business_type
+        db_profile.shop_size = profile.shop_size
+        db_profile.shop_license_url = profile.shop_license_url
+        db_profile.labor_license_url = profile.labor_license_url
+    else:
+        # Create new profile
+        db_profile = models.MerchantProfile(
+            user_id=merchant_id,
+            business_name=profile.business_name,
+            address=profile.address,
+            business_type=profile.business_type,
+            shop_size=profile.shop_size,
+            shop_license_url=profile.shop_license_url,
+            labor_license_url=profile.labor_license_url
+        )
+        db.add(db_profile)
+        
+    db.commit()
+    db.refresh(db_profile)
+    return db_profile
+
+@app.post("/bookings/", response_model=schemas.BookingResponse)
+def book_shift(
+    booking: schemas.BookingCreate, 
+    db: Session = Depends(get_db),
+    token_data: dict = Depends(get_current_user_token) # <--- SECURITY ADDED HERE
+):
+    # 1. Training Check (Zero Tolerance Policy)
+    if token_data.get("role") == "PARTNER" and token_data.get("training_completed") == False:
+        raise HTTPException(
+            status_code=403, 
+            detail="Access Denied: Please complete your safety training videos first!"
+        )
+
+    # 2. Check if the shift exists
+    db_shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if not db_shift:
+        raise HTTPException(status_code=404, detail="Shift not found")
+        
+    # 3. Check if the shift is still OPEN
+    if db_shift.status != "OPEN":
+        raise HTTPException(status_code=400, detail="Shift is already booked or closed!")
+
+    # 4. Create the booking record
+    db_booking = models.ShiftBooking(
+        shift_id=booking.shift_id,
+        partner_id=booking.partner_id,
+        payout_status="PENDING"
+    )
+    
+    # 5. Update the shift status to BOOKED
+    db_shift.status = "BOOKED"
+    
+    db.add(db_booking)
+    db.commit()
+    db.refresh(db_booking)
+    return db_booking
+
+# Haversine formula function
+def calculate_distance(lat1, lon1, lat2, lon2):
+    R = 6371.0
+    dlat = math.radians(lat2 - lat1)
+    dlon = math.radians(lon1 - lon2)
+    a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
+    c = 2 * math.asin(math.sqrt(a))
+    return R * c
+
+@app.get("/find-nearby-partners/")
+def find_nearby_partners(shop_lat: float, shop_lng: float, db: Session = Depends(get_db)):
+    partners = db.query(models.PartnerProfile).filter(models.PartnerProfile.is_online == True).all()
+    nearby_list = []
+    for p in partners:
+        dist = calculate_distance(shop_lat, shop_lng, float(p.lat), float(p.lng))
+        if dist <= 20.0:
+            nearby_list.append({"partner_id": p.user_id, "name": p.full_name, "distance": round(dist, 2)})
+    return {"nearby_partners": nearby_list}
+
+@app.post("/upload-document/")
+async def upload_document(
+    file: UploadFile = File(...),
+    token_data: dict = Depends(get_current_user_token)
+):
+    # 1. Allowed file formats (Images, PDF, Doc)
+    allowed_types = [
+        "image/jpeg", 
+        "image/png", 
+        "application/pdf", 
+        "application/msword", # For .doc
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" # For .docx
+    ]
+    
+    if file.content_type not in allowed_types:
+        raise HTTPException(
+            status_code=400, 
+            detail="Invalid file format! Only JPG, PNG, PDF, and DOC files are allowed."
+        )
+
+    # 2. File save process
+    user_id = token_data.get("sub")
+    file_location = f"static/uploads/{user_id}_{file.filename}"
+    
+    with open(file_location, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+        
+    return {
+        "message": "File uploaded successfully!",
+        "file_url": f"/{file_location}",
+        "file_type": file.content_type
+    }
+
+# 1. Check-In API Endpoint
+@app.post("/bookings/{booking_id}/check-in")
+def check_in_shift(booking_id: int, db: Session = Depends(get_db)):
+    # Booking unna ledha check cheyadam
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+        
+    if booking.check_in_time:
+        raise HTTPException(status_code=400, detail="Already checked in!")
+        
+    booking.check_in_time = datetime.utcnow()
+    db.commit()
+    db.refresh(booking)
+    return {"message": "Check-in successful!", "check_in_time": booking.check_in_time}
+
+# 2. Check-Out & Payout API Endpoint
+@app.post("/bookings/{booking_id}/check-out")
+def check_out_shift(booking_id: int, db: Session = Depends(get_db)):
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+        
+    if not booking.check_in_time:
+        raise HTTPException(status_code=400, detail="Cannot check out without checking in first!")
+        
+    if booking.check_out_time:
+        raise HTTPException(status_code=400, detail="Already checked out!")
+        
+    booking.check_out_time = datetime.utcnow()
+    booking.payout_status = "COMPLETED"
+    
+    # Shift nunchi pay rate techukoni transaction create cheyadam
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    total_pay = float(shift.pay_rate)
+    commission = total_pay * 0.10  # 10% platform commission
+    partner_amt = total_pay - commission
+    
+    db_transaction = models.Transaction(
+        booking_id=booking.id,
+        total_amount=total_pay,
+        platform_commission=commission,
+        partner_payout=partner_amt,
+        utr_no="UTR" + str(datetime.utcnow().timestamp()) # Dummy transaction ID
+    )
+    
+    db.add(db_transaction)
+    db.commit()
+    db.refresh(booking)
+    
+    return {
+        "message": "Check-out successful and Payout generated!",
+        "total_amount": total_pay,
+        "partner_payout": partner_amt,
+        "payout_status": booking.payout_status
+    }
+
+# --- EARNINGS & WALLET API ---
+@app.get("/earnings/", response_model=schemas.EarningsResponse)
+def get_partner_earnings(
+    db: Session = Depends(get_db),
+    token_data: dict = Depends(get_current_user_token) # Token tho security
+):
+    # Only partners matrame idhi chudagalagali
+    if token_data.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Only partners can view earnings!")
+        
+    partner_id = int(token_data.get("sub"))
+    
+    # 1. Total Completed Shifts Count
+    completed_shifts = db.query(models.ShiftBooking).filter(
+        models.ShiftBooking.partner_id == partner_id,
+        models.ShiftBooking.payout_status == "COMPLETED"
+    ).count()
+    
+    # 2. Total Earnings Calculation (Transactions table nunchi sum chestunnam)
+    total_amount = db.query(func.sum(models.Transaction.partner_payout)).join(
+        models.ShiftBooking, models.Transaction.booking_id == models.ShiftBooking.id
+    ).filter(
+        models.ShiftBooking.partner_id == partner_id,
+        models.ShiftBooking.payout_status == "COMPLETED"
+    ).scalar()
+    
+    return {
+        "partner_id": partner_id,
+        "total_shifts_completed": completed_shifts,
+        "total_earnings": float(total_amount) if total_amount else 0.0
+    }

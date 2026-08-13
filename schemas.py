@@ -1,0 +1,91 @@
+from typing import Optional
+from pydantic import BaseModel
+from datetime import datetime
+
+# Flutter app nunchi backend ki pampiche data
+class UserCreate(BaseModel):
+    phone: str
+    role: str
+
+# Backend nunchi Flutter app ki return iche data
+class UserResponse(BaseModel):
+    id: int
+    phone: str
+    role: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True # This helps Pydantic read SQLAlchemy models
+        # --- SHIFT SCHEMAS ---
+
+class ShiftCreate(BaseModel):
+    merchant_id: int
+    role_category: str
+    pay_rate: float
+    start_time: datetime
+    end_time: datetime
+    is_campus_only: Optional[bool] = False
+    target_college: Optional[str] = None
+
+class ShiftResponse(BaseModel):
+    id: int
+    merchant_id: int
+    role_category: str
+    pay_rate: float
+    start_time: datetime
+    end_time: datetime
+    status: str
+
+    class Config:
+        from_attributes = True
+
+# --- BOOKING SCHEMAS ---
+
+class BookingCreate(BaseModel):
+    shift_id: int
+    partner_id: int
+
+class BookingResponse(BaseModel):
+    id: int
+    shift_id: int
+    partner_id: int
+    payout_status: str
+
+    class Config:
+        from_attributes = True
+
+# --- AUTH SCHEMAS ---
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+
+# --- PARTNER PROFILE SCHEMA ---
+class PartnerProfileCreate(BaseModel):
+    lat: float = 0.0
+    lng: float = 0.0
+    is_online: bool = False
+    college_name: Optional[str] = None
+    is_student: Optional[bool] = False
+    student_id_url: Optional[str] = None
+
+# --- MERCHANT PROFILE SCHEMAS ---
+class MerchantProfileCreate(BaseModel):
+    business_name: str
+    address: str
+    business_type: str # e.g., CLOTHING, RESTAURANT, COMPUTER_SHOP, EDUCATION
+    shop_size: Optional[str] = None
+    shop_license_url: Optional[str] = None
+    labor_license_url: Optional[str] = None
+
+class MerchantProfileResponse(MerchantProfileCreate):
+    user_id: int
+
+    class Config:
+        from_attributes = True
+
+# --- EARNINGS SCHEMA ---
+class EarningsResponse(BaseModel):
+    partner_id: int
+    total_shifts_completed: int
+    total_earnings: float
+    
