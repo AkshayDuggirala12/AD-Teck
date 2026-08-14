@@ -44,6 +44,9 @@ class Shift(Base):
     status = Column(String(20), default="OPEN")
     is_campus_only = Column(Boolean, default=False)
     target_college = Column(String(100), nullable=True)
+    
+    # KOTHA COLUMNS (Gig acceptance kosam):
+    partner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)  # Gig evaru theeskunnaro valla ID
 
 # 4. Shift Bookings Table
 class ShiftBooking(Base):

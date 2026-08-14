@@ -4,6 +4,7 @@ import shutil
 from typing import Dict
 import asyncio
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 import models, schemas
 from database import SessionLocal, engine
@@ -18,6 +19,16 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 models.Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Tenali Gig Platform API")
+
+# --- CORS Configuration ---
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],  # Frontend URL
+    allow_credentials=True,
+    allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
+    allow_headers=["*"],  # Allow all headers
+)
+# -------------------------
 
 # Uploads save cheyadaniki oka folder create chestunnam
 os.makedirs("static/uploads", exist_ok=True)
@@ -77,6 +88,14 @@ def get_current_user_token(token: str = Depends(oauth2_scheme)):
 @app.get("/")
 def read_root():
     return {"message": "Welcome to Tenali Gig Platform API! The backend is live."}
+
+# Database Reset Endpoint (Fresh tables with new columns)
+@app.get("/reset-db")
+def reset_database():
+    # Idi patha tables anni delete chesi, kotha columns tho fresh ga create chesthundi
+    models.Base.metadata.drop_all(bind=engine)
+    models.Base.metadata.create_all(bind=engine)
+    return {"message": "Database reset successful! Fresh tables created."}
 
 # Login API Endpoint
 @app.post("/login", response_model=schemas.Token)
@@ -214,6 +233,41 @@ def create_shift(
     )
 
     return db_shift
+
+# Get all shifts
+@app.get("/shifts/")
+def get_all_shifts(db: Session = Depends(get_db)):
+    # Latest post chesina shift first ravadaniki descending order lo thesthundi
+    shifts = db.query(models.Shift).order_by(models.Shift.id.desc()).all()
+    return shifts
+
+# Partner gig accept chesinappudu hit ayye route (WITH STRICT VALIDATION)
+@app.post("/shifts/{shift_id}/accept")
+def accept_shift(shift_id: int, partner_id: int, db: Session = Depends(get_db)):
+    
+    # 1. First Validation: Ee partner meeda already edaina ACCEPTED gig unda?
+    active_shift = db.query(models.Shift).filter(
+        models.Shift.partner_id == partner_id,
+        models.Shift.status == "ACCEPTED"
+    ).first()
+
+    if active_shift:
+        # Undi ante vadni ikkade apestham!
+        raise HTTPException(status_code=400, detail="You already have an active gig!")
+
+    # 2. Second Validation: Asalu ee shift inka OPEN lo ne unda?
+    shift = db.query(models.Shift).filter(models.Shift.id == shift_id).first()
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found")
+    if shift.status != "OPEN":
+        raise HTTPException(status_code=400, detail="Too late! Shift is already accepted by someone else.")
+
+    # 3. Anni perfect ga unte, ippudu update cheddam (Delete cheyakunda)
+    shift.status = "ACCEPTED"
+    shift.partner_id = partner_id
+    db.commit()
+    
+    return {"message": "Shift successfully accepted", "shift_id": shift.id}
 
 # --- CREATE OR UPDATE PARTNER PROFILE API ---
 @app.post("/partner/profile/")
