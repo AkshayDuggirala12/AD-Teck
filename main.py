@@ -205,6 +205,10 @@ def create_shift(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
+    # Merchant eh zone vadu ani theluskoni, aa shift ki same zone istham
+    merchant = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+    merchant_zone = merchant.zone if merchant else "TENALI"
+
     db_shift = models.Shift(
         merchant_id=shift.merchant_id,
         role_category=shift.role_category,
@@ -213,7 +217,8 @@ def create_shift(
         end_time=shift.end_time,
         status="OPEN",
         is_campus_only=shift.is_campus_only,
-        target_college=shift.target_college
+        target_college=shift.target_college,
+        zone=merchant_zone
     )
     db.add(db_shift)
     db.commit()
@@ -526,4 +531,39 @@ def get_partner_earnings(
         "partner_id": partner_id,
         "total_shifts_completed": completed_shifts,
         "total_earnings": float(total_amount) if total_amount else 0.0
+    }
+
+# --- MANAGER DASHBOARD API ---
+@app.get("/manager/dashboard-data")
+def get_manager_data(phone: str, db: Session = Depends(get_db)):
+    # 1. Mundu manager evaro, vadi zone ento kanukkuntam
+    manager = db.query(models.User).filter(models.User.phone == phone).first()
+    
+    if not manager or manager.role != "MANAGER":
+        raise HTTPException(status_code=403, detail="Access Denied! Only Managers allowed.")
+    
+    manager_zone = manager.zone
+    
+    # 2. Aa zone lo unna total merchants and partners ni count chestham
+    merchants_count = db.query(models.User).filter(
+        models.User.role == "MERCHANT", 
+        models.User.zone == manager_zone
+    ).count()
+    
+    partners_count = db.query(models.User).filter(
+        models.User.role == "PARTNER", 
+        models.User.zone == manager_zone
+    ).count()
+    
+    # 3. Aa zone lo unna shifts anni thestham
+    shifts = db.query(models.Shift).filter(models.Shift.zone == manager_zone).order_by(models.Shift.id.desc()).all()
+    
+    return {
+        "zone": manager_zone,
+        "stats": {
+            "total_merchants": merchants_count,
+            "total_partners": partners_count,
+            "total_shifts": len(shifts)
+        },
+        "shifts": shifts
     }

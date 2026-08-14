@@ -6,6 +6,7 @@ from datetime import datetime
 class UserCreate(BaseModel):
     phone: str
     role: str
+    zone: str = "TENALI"
 
 # Backend nunchi Flutter app ki return iche data
 class UserResponse(BaseModel):
@@ -26,6 +27,7 @@ class ShiftCreate(BaseModel):
     end_time: datetime
     is_campus_only: Optional[bool] = False
     target_college: Optional[str] = None
+    zone: str = "TENALI"
 
 class ShiftResponse(BaseModel):
     id: int

@@ -9,6 +9,7 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     phone = Column(String(15), unique=True, nullable=False)
     role = Column(String(20), nullable=False) # 'MERCHANT', 'PARTNER', 'ADMIN'
+    zone = Column(String, default="TENALI", index=True)
     created_at = Column(DateTime, server_default=func.now())
 
 # 2. Partner Profiles Table
@@ -44,6 +45,7 @@ class Shift(Base):
     status = Column(String(20), default="OPEN")
     is_campus_only = Column(Boolean, default=False)
     target_college = Column(String(100), nullable=True)
+    zone = Column(String, default="TENALI", index=True)
     
     # KOTHA COLUMNS (Gig acceptance kosam):
     partner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)  # Gig evaru theeskunnaro valla ID
