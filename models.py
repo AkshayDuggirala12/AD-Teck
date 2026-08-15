@@ -15,21 +15,35 @@ class User(Base):
 # 2. Partner Profiles Table
 class PartnerProfile(Base):
     __tablename__ = "partner_profiles"
-    
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    full_name = Column(String(100))
-    aadhaar_no = Column(String(12), unique=True)
-    college_name = Column(String(150))
+
+    user_id = Column(Integer, primary_key=True, index=True)
+
+    # Personal & Contact Info
+    full_name = Column(String(100), nullable=True)
+    email = Column(String(255), nullable=True)
+    mobile = Column(String(15), nullable=True)
+    city = Column(String(100), nullable=True)
+
+    # Aadhaar Details
+    aadhaar_no = Column(String(12), nullable=True)
+    aadhaar_front_image = Column(String, nullable=True)
+    aadhaar_back_image = Column(String, nullable=True)
+
+    # Student Details
+    is_student = Column(Boolean, default=False)
+    college_name = Column(String(150), nullable=True)
+    college_id_image = Column(String, nullable=True)
+
+    # Verification & Status
     is_verified = Column(Boolean, default=False)
-    rating_avg = Column(Numeric(2, 1), default=0.0)
-    is_online = Column(Boolean, default=False)
-    lat = Column(Numeric(10, 8), default=0.0)
-    lng = Column(Numeric(11, 8), default=0.0)
+    verification_status = Column(String(50), default="PENDING")
     is_training_completed = Column(Boolean, default=False)
 
-    # --- KOTHA CAMPUS GIG COLUMNS ---
-    is_student = Column(Boolean, default=False)
-    student_id_url = Column(String(255), nullable=True)
+    # App Operations
+    is_online = Column(Boolean, default=False)
+    rating_avg = Column(Numeric(2, 1), default=0.0)
+    lat = Column(Numeric(10, 8), nullable=True)
+    lng = Column(Numeric(11, 8), nullable=True)
 
 
 # 3. Shifts Table

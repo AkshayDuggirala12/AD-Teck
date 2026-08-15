@@ -275,42 +275,59 @@ def accept_shift(shift_id: int, partner_id: int, db: Session = Depends(get_db)):
     return {"message": "Shift successfully accepted", "shift_id": shift.id}
 
 # --- CREATE OR UPDATE PARTNER PROFILE API ---
-@app.post("/partner/profile/")
+@app.post("/partner/profile/", response_model=schemas.PartnerProfileResponse)
 def create_or_update_partner_profile(
     profile: schemas.PartnerProfileCreate,
     db: Session = Depends(get_db),
     token_data: dict = Depends(get_current_user_token)
 ):
-    # Only partners matrame ee API vadali
     if token_data.get("role") != "PARTNER":
         raise HTTPException(status_code=403, detail="Only partners can create/update their profile!")
-        
+
     partner_id = int(token_data.get("sub"))
-    
-    # Profile already unda leda check chestunnam
     db_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
-    
+
     if db_profile:
-        # Unte update chestham
-        db_profile.lat = profile.lat
-        db_profile.lng = profile.lng
-        db_profile.is_online = profile.is_online
-        db_profile.college_name = profile.college_name
+        # Update existing profile
+        db_profile.full_name = profile.full_name
+        db_profile.email = profile.email
+        db_profile.mobile = profile.mobile
+        db_profile.city = profile.city
+        db_profile.aadhaar_no = profile.aadhaar_no
+        db_profile.aadhaar_front_image = profile.aadhaar_front_image
+        db_profile.aadhaar_back_image = profile.aadhaar_back_image
         db_profile.is_student = profile.is_student
-        db_profile.student_id_url = profile.student_id_url
+
+        if profile.is_student:
+            db_profile.college_name = profile.college_name
+            db_profile.college_id_image = profile.college_id_image
+        else:
+            db_profile.college_name = None
+            db_profile.college_id_image = None
+
+        db_profile.verification_status = "PENDING"
+        db_profile.is_verified = False
+
     else:
-        # Lekapothe kothadi create chestham
+        # Create new profile
         db_profile = models.PartnerProfile(
             user_id=partner_id,
-            lat=profile.lat,
-            lng=profile.lng,
-            is_online=profile.is_online,
-            college_name=profile.college_name,
+            full_name=profile.full_name,
+            email=profile.email,
+            mobile=profile.mobile,
+            city=profile.city,
+            aadhaar_no=profile.aadhaar_no,
+            aadhaar_front_image=profile.aadhaar_front_image,
+            aadhaar_back_image=profile.aadhaar_back_image,
             is_student=profile.is_student,
-            student_id_url=profile.student_id_url
+            college_name=profile.college_name if profile.is_student else None,
+            college_id_image=profile.college_id_image if profile.is_student else None,
+            verification_status="PENDING",
+            is_verified=False,
+            is_online=False
         )
         db.add(db_profile)
-        
+
     db.commit()
     db.refresh(db_profile)
     return db_profile

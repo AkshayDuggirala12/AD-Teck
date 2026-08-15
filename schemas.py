@@ -1,5 +1,5 @@
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, EmailStr
 from datetime import datetime
 
 # Flutter app nunchi backend ki pampiche data
@@ -61,14 +61,38 @@ class Token(BaseModel):
     access_token: str
     token_type: str
 
-# --- PARTNER PROFILE SCHEMA ---
-class PartnerProfileCreate(BaseModel):
-    lat: float = 0.0
-    lng: float = 0.0
-    is_online: bool = False
+# --- PARTNER PROFILE SCHEMAS ---
+class PartnerProfileBase(BaseModel):
+    # Enforce minimum lengths so empty strings ("") are instantly rejected
+    full_name: str = Field(..., min_length=3, description="Full name cannot be empty")
+    email: EmailStr = Field(...)
+    mobile: str = Field(..., min_length=10, max_length=15)
+    city: str = Field(..., min_length=2, description="City must be selected")
+
+    # Enforce exactly 12 digits for the ID
+    aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
+
+    # Images cannot be empty strings
+    aadhaar_front_image: str = Field(..., min_length=5)
+    aadhaar_back_image: str = Field(..., min_length=5)
+
+    is_student: bool
+
+    # Optional fields (Only validated if provided)
     college_name: Optional[str] = None
-    is_student: Optional[bool] = False
-    student_id_url: Optional[str] = None
+    college_id_image: Optional[str] = None
+
+class PartnerProfileCreate(PartnerProfileBase):
+    pass
+
+class PartnerProfileResponse(PartnerProfileBase):
+    user_id: int
+    is_verified: bool
+    verification_status: str
+    is_online: bool
+
+    class Config:
+        from_attributes = True
 
 # --- MERCHANT PROFILE SCHEMAS ---
 class MerchantProfileCreate(BaseModel):
