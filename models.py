@@ -45,8 +45,38 @@ class PartnerProfile(Base):
     lat = Column(Numeric(10, 8), nullable=True)
     lng = Column(Numeric(11, 8), nullable=True)
 
+    # NEW: Financial Details (Filled after Manager Verification)
+    bank_account_no = Column(String(50), nullable=True)
+    ifsc_code = Column(String(20), nullable=True)
+    upi_id = Column(String(50), nullable=True)
 
-# 3. Shifts Table
+
+# 3. Manager Profiles Table
+class ManagerProfile(Base):
+    __tablename__ = "manager_profiles"
+    
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    full_name = Column(String(100), nullable=False)
+    email = Column(String(255), nullable=True)
+    assigned_city = Column(String(100), nullable=False) # e.g., "TENALI", "VIJAYAWADA"
+    
+    # KYC Details
+    aadhaar_no = Column(String(12), nullable=False)
+    aadhaar_front_image = Column(String, nullable=False)
+    aadhaar_back_image = Column(String, nullable=False)
+    current_address = Column(String(255), nullable=True)
+    
+    # Admin Controls (Super Admin manages these)
+    verification_status = Column(String(50), default="PENDING")
+    is_active = Column(Boolean, default=True) 
+    
+    # Financial Details (Filled after Super Admin Verification)
+    bank_account_no = Column(String(50), nullable=True)
+    ifsc_code = Column(String(20), nullable=True)
+    upi_id = Column(String(50), nullable=True)
+
+
+# 4. Shifts Table
 class Shift(Base):
     __tablename__ = "shifts"
     
@@ -64,7 +94,7 @@ class Shift(Base):
     # KOTHA COLUMNS (Gig acceptance kosam):
     partner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)  # Gig evaru theeskunnaro valla ID
 
-# 4. Shift Bookings Table
+# 5. Shift Bookings Table
 class ShiftBooking(Base):
     __tablename__ = "shift_bookings"
     
@@ -75,7 +105,7 @@ class ShiftBooking(Base):
     check_out_time = Column(DateTime)
     payout_status = Column(String(20), default="PENDING")
 
-# 5. Transactions Table
+# 6. Transactions Table
 class Transaction(Base):
     __tablename__ = "transactions"
     
@@ -86,20 +116,35 @@ class Transaction(Base):
     partner_payout = Column(Numeric(10, 2))
     utr_no = Column(String(100))
 
-# 6. Merchant Profiles Table
+# 7. Merchant Profiles Table
 class MerchantProfile(Base):
     __tablename__ = "merchant_profiles"
     
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    business_name = Column(String(150))
-    address = Column(String(255))
-
     
-    # --- KOTHA COLUMNS ---
-    business_type = Column(String(50)) # e.g., CLOTHING, RESTAURANT, DAIRY, EDUCATION
-    shop_size = Column(String(50), nullable=True) # e.g., "1000 sqft"
+    # Owner Personal Info
+    owner_name = Column(String(100), nullable=False)
+    email = Column(String(255), nullable=True)
+    mobile = Column(String(15), nullable=True)
+    city = Column(String(100), nullable=False)
     
-    # Document Links (Server lo save ayyaka vache path ikkada untundi)
-    shop_license_url = Column(String(255), nullable=True)
-    labor_license_url = Column(String(255), nullable=True)
+    # Business Info
+    business_name = Column(String(150), nullable=False)
+    business_type = Column(String(50), nullable=False) # e.g., RESTAURANT, CLOTHING, DAIRY
+    address = Column(String(255), nullable=False)
+    shop_license_image = Column(String, nullable=True)
+    
+    # Owner KYC
+    aadhaar_no = Column(String(12), nullable=False)
+    aadhaar_front_image = Column(String, nullable=False)
+    aadhaar_back_image = Column(String, nullable=False)
+    
+    # Verification & Controls
+    verification_status = Column(String(50), default="PENDING")
+    is_active = Column(Boolean, default=True)
+    
+    # Financial Details
+    bank_account_no = Column(String(50), nullable=True)
+    ifsc_code = Column(String(20), nullable=True)
+    upi_id = Column(String(50), nullable=True)
 

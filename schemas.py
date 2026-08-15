@@ -82,6 +82,11 @@ class PartnerProfileBase(BaseModel):
     college_name: Optional[str] = None
     college_id_image: Optional[str] = None
 
+    # NEW: Optional Financial Details
+    bank_account_no: Optional[str] = None
+    ifsc_code: Optional[str] = None
+    upi_id: Optional[str] = None
+
 class PartnerProfileCreate(PartnerProfileBase):
     pass
 
@@ -95,16 +100,36 @@ class PartnerProfileResponse(PartnerProfileBase):
         from_attributes = True
 
 # --- MERCHANT PROFILE SCHEMAS ---
-class MerchantProfileCreate(BaseModel):
-    business_name: str
-    address: str
-    business_type: str # e.g., CLOTHING, RESTAURANT, COMPUTER_SHOP, EDUCATION
-    shop_size: Optional[str] = None
-    shop_license_url: Optional[str] = None
-    labor_license_url: Optional[str] = None
+class MerchantProfileBase(BaseModel):
+    # Owner Info
+    owner_name: str = Field(..., min_length=3)
+    email: Optional[EmailStr] = None
+    mobile: str = Field(..., min_length=10, max_length=15)
+    city: str = Field(..., min_length=2)
+    
+    # Business Info
+    business_name: str = Field(..., min_length=2)
+    business_type: str = Field(...)
+    address: str = Field(..., min_length=5)
+    shop_license_image: Optional[str] = None
+    
+    # KYC Info
+    aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
+    aadhaar_front_image: str = Field(..., min_length=5)
+    aadhaar_back_image: str = Field(..., min_length=5)
 
-class MerchantProfileResponse(MerchantProfileCreate):
+    # Optional Financial Info
+    bank_account_no: Optional[str] = None
+    ifsc_code: Optional[str] = None
+    upi_id: Optional[str] = None
+
+class MerchantProfileCreate(MerchantProfileBase):
+    pass
+
+class MerchantProfileResponse(MerchantProfileBase):
     user_id: int
+    verification_status: str
+    is_active: bool
 
     class Config:
         from_attributes = True
@@ -114,4 +139,29 @@ class EarningsResponse(BaseModel):
     partner_id: int
     total_shifts_completed: int
     total_earnings: float
+
+# --- MANAGER PROFILE SCHEMAS ---
+class ManagerProfileBase(BaseModel):
+    full_name: str = Field(..., min_length=3)
+    email: EmailStr = Field(...)
+    assigned_city: str = Field(..., min_length=2)
     
+    aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
+    aadhaar_front_image: str = Field(..., min_length=5)
+    aadhaar_back_image: str = Field(..., min_length=5)
+    
+    current_address: Optional[str] = None
+    bank_account_no: Optional[str] = None
+    ifsc_code: Optional[str] = None
+    upi_id: Optional[str] = None
+
+class ManagerProfileCreate(ManagerProfileBase):
+    pass
+
+class ManagerProfileResponse(ManagerProfileBase):
+    user_id: int
+    verification_status: str
+    is_active: bool
+
+    class Config:
+        from_attributes = True

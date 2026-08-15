@@ -332,44 +332,74 @@ def create_or_update_partner_profile(
     db.refresh(db_profile)
     return db_profile
 
+# --- CREATE OR UPDATE MANAGER PROFILE API ---
+@app.post("/manager/profile/", response_model=schemas.ManagerProfileResponse)
+def create_or_update_manager_profile(
+    profile: schemas.ManagerProfileCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Only Managers can create this profile.")
+
+    manager_id = int(current_user.get("sub"))
+    db_profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == manager_id).first()
+
+    if db_profile:
+        for key, value in profile.dict(exclude_unset=True).items():
+            setattr(db_profile, key, value)
+        db.commit()
+        db.refresh(db_profile)
+        return db_profile
+
+    new_profile = models.ManagerProfile(**profile.dict(), user_id=manager_id)
+    db.add(new_profile)
+    db.commit()
+    db.refresh(new_profile)
+    return new_profile
+
 # --- CREATE OR UPDATE MERCHANT PROFILE API ---
 @app.post("/merchant/profile/", response_model=schemas.MerchantProfileResponse)
 def create_or_update_merchant_profile(
     profile: schemas.MerchantProfileCreate,
     db: Session = Depends(get_db),
-    token_data: dict = Depends(get_current_user_token)
+    current_user: models.User = Depends(get_current_user_token)
 ):
-    if token_data.get("role") != "MERCHANT":
-        raise HTTPException(status_code=403, detail="Only merchants can create/update merchant profile!")
-        
-    merchant_id = int(token_data.get("sub"))
-    
-    # Check if profile already exists
+    # Security Check: Only Merchants can use this endpoint
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only Merchants can create this profile.")
+
+    merchant_id = int(current_user.get("sub"))
     db_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
-    
+
     if db_profile:
         # Update existing profile
-        db_profile.business_name = profile.business_name
-        db_profile.address = profile.address
-        db_profile.business_type = profile.business_type
-        db_profile.shop_size = profile.shop_size
-        db_profile.shop_license_url = profile.shop_license_url
-        db_profile.labor_license_url = profile.labor_license_url
-    else:
-        # Create new profile
-        db_profile = models.MerchantProfile(
-            user_id=merchant_id,
-            business_name=profile.business_name,
-            address=profile.address,
-            business_type=profile.business_type,
-            shop_size=profile.shop_size,
-            shop_license_url=profile.shop_license_url,
-            labor_license_url=profile.labor_license_url
-        )
-        db.add(db_profile)
-        
+        for key, value in profile.dict(exclude_unset=True).items():
+            setattr(db_profile, key, value)
+        db.commit()
+        db.refresh(db_profile)
+        return db_profile
+
+    new_profile = models.MerchantProfile(**profile.dict(), user_id=merchant_id)
+    db.add(new_profile)
     db.commit()
-    db.refresh(db_profile)
+    db.refresh(new_profile)
+    return new_profile
+
+@app.get("/merchant/profile/", response_model=schemas.MerchantProfileResponse)
+def get_merchant_profile(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only Merchants can view this profile.")
+
+    merchant_id = int(current_user.get("sub"))
+    db_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+
+    if not db_profile:
+        raise HTTPException(status_code=404, detail="Profile not found. Please complete onboarding.")
+
     return db_profile
 
 @app.post("/bookings/", response_model=schemas.BookingResponse)
