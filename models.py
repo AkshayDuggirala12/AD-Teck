@@ -148,3 +148,30 @@ class MerchantProfile(Base):
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
 
+
+# 8. Zonal Manager (State Head) Profiles
+class ZonalManagerProfile(Base):
+    __tablename__ = "zone_manager_profiles"
+    
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    full_name = Column(String(100), nullable=False)
+    email = Column(String(255), nullable=True)
+    
+    # The big difference: They control a whole state!
+    assigned_state = Column(String(100), nullable=False) # e.g., "TELANGANA", "ANDHRA PRADESH"
+    
+    # KYC Details (Indian Citizenship Verification)
+    aadhaar_no = Column(String(12), nullable=False)
+    aadhaar_front_image = Column(String, nullable=False)
+    aadhaar_back_image = Column(String, nullable=False)
+    current_address = Column(String(255), nullable=True)
+    
+    # Admin Controls (CEO manages these)
+    verification_status = Column(String(50), default="PENDING")
+    is_active = Column(Boolean, default=True) 
+    
+    # Payroll Details
+    bank_account_no = Column(String(50), nullable=True)
+    ifsc_code = Column(String(20), nullable=True)
+    upi_id = Column(String(50), nullable=True)
+

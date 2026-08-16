@@ -165,3 +165,33 @@ class ManagerProfileResponse(ManagerProfileBase):
 
     class Config:
         from_attributes = True
+
+# --- ZONAL MANAGER PROFILE SCHEMAS ---
+class ZonalManagerProfileBase(BaseModel):
+    full_name: str = Field(..., min_length=3)
+    email: EmailStr = Field(...)
+    assigned_state: str = Field(..., min_length=2)
+    
+    aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
+    aadhaar_front_image: str = Field(..., min_length=5)
+    aadhaar_back_image: str = Field(..., min_length=5)
+    
+    current_address: Optional[str] = None
+    bank_account_no: Optional[str] = None
+    ifsc_code: Optional[str] = None
+    upi_id: Optional[str] = None
+
+class ZonalManagerProfileCreate(ZonalManagerProfileBase):
+    pass
+
+class ZonalManagerProfileResponse(ZonalManagerProfileBase):
+    user_id: int
+    verification_status: str
+    is_active: bool
+
+    class Config:
+        from_attributes = True
+
+# --- VERIFICATION REQUEST SCHEMA ---
+class VerifyRequest(BaseModel):
+    status: str  # "VERIFIED" or "REJECTED"

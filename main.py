@@ -1,7 +1,7 @@
 import math
 import os
 import shutil
-from typing import Dict
+from typing import Dict, List
 import asyncio
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -305,6 +305,7 @@ def create_or_update_partner_profile(
             db_profile.college_name = None
             db_profile.college_id_image = None
 
+        # Reset status to PENDING when user re-applies after rejection
         db_profile.verification_status = "PENDING"
         db_profile.is_verified = False
 
@@ -348,6 +349,8 @@ def create_or_update_manager_profile(
     if db_profile:
         for key, value in profile.dict(exclude_unset=True).items():
             setattr(db_profile, key, value)
+        # Reset status to PENDING when user re-applies after rejection
+        db_profile.verification_status = "PENDING"
         db.commit()
         db.refresh(db_profile)
         return db_profile
@@ -376,6 +379,8 @@ def create_or_update_merchant_profile(
         # Update existing profile
         for key, value in profile.dict(exclude_unset=True).items():
             setattr(db_profile, key, value)
+        # Reset status to PENDING when user re-applies after rejection
+        db_profile.verification_status = "PENDING"
         db.commit()
         db.refresh(db_profile)
         return db_profile
@@ -614,3 +619,127 @@ def get_manager_data(phone: str, db: Session = Depends(get_db)):
         },
         "shifts": shifts
     }
+
+# ==========================================
+#         ZONAL MANAGER ONBOARDING
+# ==========================================
+@app.post("/zonal-manager/profile/", response_model=schemas.ZonalManagerProfileResponse)
+def create_or_update_zonal_manager_profile(
+    profile: schemas.ZonalManagerProfileCreate, 
+    db: Session = Depends(get_db), 
+    current_user: models.User = Depends(get_current_user_token)
+):
+    # Security Check: Only Zonal Managers can use this endpoint
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Only Zonal Managers can create this profile.")
+
+    zonal_manager_id = int(current_user.get("sub"))
+    db_profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zonal_manager_id).first()
+
+    if db_profile:
+        for key, value in profile.dict(exclude_unset=True).items():
+            setattr(db_profile, key, value)
+        # Reset status to PENDING when user re-applies after rejection
+        db_profile.verification_status = "PENDING"
+        db.commit()
+        db.refresh(db_profile)
+        return db_profile
+    else:
+        new_profile = models.ZonalManagerProfile(**profile.dict(), user_id=zonal_manager_id)
+        db.add(new_profile)
+        db.commit()
+        db.refresh(new_profile)
+        return new_profile
+
+# ==========================================
+#         SUPER ADMIN / CEO ROUTES
+# ==========================================
+@app.get("/admin/zonal-managers/pending", response_model=List[schemas.ZonalManagerProfileResponse])
+def get_pending_zonal_managers(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Security: ONLY the Super Admin (CEO) can see this list
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+        
+    pending = db.query(models.ZonalManagerProfile).filter(
+        models.ZonalManagerProfile.verification_status == "PENDING"
+    ).all()
+    
+    return pending
+
+@app.patch("/admin/zonal-managers/{manager_id}/verify")
+def verify_zonal_manager(
+    manager_id: int, 
+    request: schemas.VerifyRequest,
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Security: ONLY the Super Admin (CEO) can approve State Heads
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+        
+    manager = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == manager_id).first()
+    
+    if not manager:
+        raise HTTPException(status_code=404, detail="Zonal Manager profile not found.")
+        
+    manager.verification_status = request.status
+    db.commit()
+    
+    return {"message": f"Zonal Manager {manager_id} has been successfully {request.status}."}
+
+# ==========================================
+#         ZONAL MANAGER DASHBOARD API
+# ==========================================
+
+@app.get("/zonal-manager/profile/", response_model=schemas.ZonalManagerProfileResponse)
+def get_zonal_manager_profile(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Only Zonal Managers can view this.")
+
+    zonal_manager_id = int(current_user.get("sub"))
+    profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zonal_manager_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+    return profile
+
+@app.get("/zonal-manager/pending-managers", response_model=List[schemas.ManagerProfileResponse])
+def get_pending_city_managers(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    # Security: Zonal Manager must be APPROVED by CEO before they can see City Managers
+    zonal_manager_id = int(current_user.get("sub"))
+    zonal_profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zonal_manager_id).first()
+    if not zonal_profile or zonal_profile.verification_status != "APPROVED":
+        raise HTTPException(status_code=403, detail="You must be approved by the CEO first.")
+
+    # Fetch all City Managers waiting for approval
+    pending = db.query(models.ManagerProfile).filter(models.ManagerProfile.verification_status == "PENDING").all()
+    return pending
+
+@app.patch("/zonal-manager/managers/{manager_id}/verify")
+def verify_city_manager(
+    manager_id: int, 
+    request: schemas.VerifyRequest,
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    manager = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == manager_id).first()
+    if not manager:
+        raise HTTPException(status_code=404, detail="City Manager not found.")
+        
+    manager.verification_status = request.status
+    db.commit()
+    return {"message": f"City Manager successfully {request.status}."}
