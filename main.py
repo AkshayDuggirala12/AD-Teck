@@ -743,3 +743,113 @@ def verify_city_manager(
     manager.verification_status = request.status
     db.commit()
     return {"message": f"City Manager successfully {request.status}."}
+
+# --- GET PARTNER PROFILE API ---
+@app.get("/partner/profile/", response_model=schemas.PartnerProfileResponse)
+def get_partner_profile(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Only Partners can view this.")
+
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    
+    # Gatekeeper check: If no profile, throw 404 to trigger onboarding redirect
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+        
+    return profile
+
+
+# --- GET MANAGER PROFILE API ---
+@app.get("/manager/profile/", response_model=schemas.ManagerProfileResponse)
+def get_manager_profile(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Only Managers can view this.")
+
+    manager_id = int(current_user.get("sub"))
+    profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == manager_id).first()
+    
+    # Gatekeeper check: If no profile, throw 404 to trigger onboarding redirect
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+        
+    return profile
+
+# ==========================================
+#        CITY MANAGER APPROVAL ROUTES
+# ==========================================
+@app.get("/manager/pending-approvals")
+def get_manager_pending_approvals(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Only Managers can view this.")
+    
+    # Get the manager's assigned city (zone)
+    manager_id = int(current_user.get("sub"))
+    manager_user = db.query(models.User).filter(models.User.id == manager_id).first()
+    manager_city = manager_user.zone if manager_user else "TENALI"
+    
+    # Find all partners who applied in this exact city and are PENDING
+    pending_partners = db.query(models.PartnerProfile).filter(
+        models.PartnerProfile.verification_status == "PENDING",
+        models.PartnerProfile.city == manager_city
+    ).all()
+    
+    return {"pending_partners": pending_partners}
+
+@app.patch("/manager/partners/{partner_id}/verify")
+def verify_partner(
+    partner_id: int, 
+    request: schemas.VerifyRequest, 
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    if not partner:
+        raise HTTPException(status_code=404, detail="Partner not found.")
+        
+    partner.verification_status = request.status
+    db.commit()
+    
+    return {"message": f"Partner successfully {request.status}."}
+@app.get("/manager/pending-approvals")
+def get_manager_pending_approvals(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Only Managers can view this.")
+    
+    manager_id = int(current_user.get("sub"))
+    manager_user = db.query(models.User).filter(models.User.id == manager_id).first()
+    manager_city = manager_user.zone if manager_user else "TENALI"
+    
+    # Partners match perfectly using their profile city
+    pending_partners = db.query(models.PartnerProfile).filter(
+        models.PartnerProfile.verification_status == "PENDING",
+        models.PartnerProfile.city == manager_city
+    ).all()
+    
+    # 🚨 MERCHANTS FIX: Join with the User table to check the 'zone' they registered with!
+    pending_merchants = db.query(models.MerchantProfile).join(
+        models.User, models.MerchantProfile.user_id == models.User.id
+    ).filter(
+        models.MerchantProfile.verification_status == "PENDING",
+        models.User.zone == manager_city
+    ).all()
+    
+    return {
+        "pending_partners": pending_partners,
+        "pending_merchants": pending_merchants
+    }
