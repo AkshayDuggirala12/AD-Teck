@@ -83,7 +83,7 @@ class PartnerProfileBase(BaseModel):
     college_id_image: Optional[str] = None
 
     # NEW: Optional Financial Details
-    bank_account_no: Optional[str] = None
+    bank_account: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
 
@@ -142,18 +142,18 @@ class EarningsResponse(BaseModel):
 
 # --- MANAGER PROFILE SCHEMAS ---
 class ManagerProfileBase(BaseModel):
-    full_name: str = Field(..., min_length=3)
-    email: EmailStr = Field(...)
-    assigned_city: str = Field(..., min_length=2)
-    
-    aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
-    aadhaar_front_image: str = Field(..., min_length=5)
-    aadhaar_back_image: str = Field(..., min_length=5)
-    
-    current_address: Optional[str] = None
-    bank_account_no: Optional[str] = None
+    full_name: str
+    email: str
+    assigned_city: str
+    current_address: str
+    aadhaar_no: str
+    aadhaar_front_image: str
+    aadhaar_back_image: str
+
+    bank_account: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
+    selfie_image: Optional[str] = None
 
 class ManagerProfileCreate(ManagerProfileBase):
     pass
@@ -164,7 +164,7 @@ class ManagerProfileResponse(ManagerProfileBase):
     is_active: bool
 
     class Config:
-        from_attributes = True
+        orm_mode = True
 
 # --- ZONAL MANAGER PROFILE SCHEMAS ---
 class ZonalManagerProfileBase(BaseModel):

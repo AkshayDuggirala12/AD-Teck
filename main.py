@@ -13,6 +13,10 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import auth
 import jwt
 from sqlalchemy import func
+
+# Configuration / Setting for platform fee (0% for launch)
+PLATFORM_COMMISSION_RATE = 0.00  # Change to 0.01 later for 1%
+
 # Idi Swagger UI ki login ekkada undo chepthundi
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 # Idi run avvagane, okavela DB lo tables lekapothe idhe create chestundi
@@ -407,6 +411,35 @@ def get_merchant_profile(
 
     return db_profile
 
+# --- MERCHANT PHASE 2 ACTIVATION ---
+@app.patch("/merchant/profile/activate")
+def activate_merchant(
+    activation_data: schemas.ProfileActivation,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    merchant_id = int(current_user.get("sub"))
+    profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+        
+    if profile.verification_status != "APPROVED":
+        raise HTTPException(status_code=400, detail="You must be approved by the City Manager before activating your account.")
+        
+    profile.selfie_image = activation_data.selfie_image
+    profile.bank_account = activation_data.bank_account
+    profile.ifsc_code = activation_data.ifsc_code
+    profile.upi_id = activation_data.upi_id
+    
+    profile.is_verified = True 
+    db.commit()
+    
+    return {"message": "Merchant Account fully activated!"}
+
 @app.post("/bookings/", response_model=schemas.BookingResponse)
 def book_shift(
     booking: schemas.BookingCreate, 
@@ -514,7 +547,7 @@ def check_in_shift(booking_id: int, db: Session = Depends(get_db)):
 
 # 2. Check-Out & Payout API Endpoint
 @app.post("/bookings/{booking_id}/check-out")
-def check_out_shift(booking_id: int, db: Session = Depends(get_db)):
+def check_out_shift(booking_id: int, payment_mode: str = "CASH", db: Session = Depends(get_db)):
     booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
@@ -528,10 +561,10 @@ def check_out_shift(booking_id: int, db: Session = Depends(get_db)):
     booking.check_out_time = datetime.utcnow()
     booking.payout_status = "COMPLETED"
     
-    # Shift nunchi pay rate techukoni transaction create cheyadam
+    # Calculate payout with 0% platform fee
     shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
     total_pay = float(shift.pay_rate)
-    commission = total_pay * 0.10  # 10% platform commission
+    commission = round(total_pay * PLATFORM_COMMISSION_RATE, 2)
     partner_amt = total_pay - commission
     
     db_transaction = models.Transaction(
@@ -539,7 +572,7 @@ def check_out_shift(booking_id: int, db: Session = Depends(get_db)):
         total_amount=total_pay,
         platform_commission=commission,
         partner_payout=partner_amt,
-        utr_no="UTR" + str(datetime.utcnow().timestamp()) # Dummy transaction ID
+        utr_no=f"{payment_mode}_" + str(int(datetime.utcnow().timestamp()))
     )
     
     db.add(db_transaction)
@@ -547,8 +580,9 @@ def check_out_shift(booking_id: int, db: Session = Depends(get_db)):
     db.refresh(booking)
     
     return {
-        "message": "Check-out successful and Payout generated!",
+        "message": f"Gig completed successfully via {payment_mode}!",
         "total_amount": total_pay,
+        "platform_commission": commission,
         "partner_payout": partner_amt,
         "payout_status": booking.payout_status
     }
@@ -781,6 +815,37 @@ def get_manager_profile(
         
     return profile
 
+# --- CITY MANAGER PHASE 2 ACTIVATION ---
+@app.patch("/manager/profile/activate")
+def activate_manager(
+    activation_data: schemas.ProfileActivation,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    manager_id = int(current_user.get("sub"))
+    profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == manager_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+        
+    if profile.verification_status != "APPROVED":
+        raise HTTPException(status_code=400, detail="You must be approved by the Zonal Manager before activating your account.")
+        
+    # Save the final details
+    profile.selfie_image = activation_data.selfie_image
+    profile.bank_account = activation_data.bank_account
+    profile.ifsc_code = activation_data.ifsc_code
+    profile.upi_id = activation_data.upi_id
+    
+    # Mark as fully active!
+    profile.is_verified = True 
+    db.commit()
+    
+    return {"message": "City Manager Account fully activated!"}
+
 # ==========================================
 #        CITY MANAGER APPROVAL ROUTES
 # ==========================================
@@ -802,6 +867,29 @@ def verify_partner(
     db.commit()
     
     return {"message": f"Partner successfully {request.status}."}
+
+# --- MERCHANT APPROVAL ROUTE ---
+@app.patch("/manager/merchants/{merchant_id}/verify")
+def verify_merchant(
+    merchant_id: int, 
+    request: schemas.VerifyRequest, 
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Security: Only City Managers can approve merchants
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    merchant = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+    if not merchant:
+        raise HTTPException(status_code=404, detail="Merchant not found.")
+        
+    # Update status to APPROVED or REJECTED
+    merchant.verification_status = request.status
+    db.commit()
+    
+    return {"message": f"Merchant successfully {request.status}."}
+
 @app.get("/manager/pending-approvals")
 def get_manager_pending_approvals(
     db: Session = Depends(get_db), 

@@ -71,9 +71,10 @@ class ManagerProfile(Base):
     is_active = Column(Boolean, default=True) 
     
     # Financial Details (Filled after Super Admin Verification)
-    bank_account_no = Column(String(50), nullable=True)
+    bank_account = Column(String(50), nullable=True) # <-- THE FIX
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
+    selfie_image = Column(String(255), nullable=True)
 
 
 # 4. Shifts Table
@@ -121,8 +122,6 @@ class MerchantProfile(Base):
     __tablename__ = "merchant_profiles"
     
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    
-    # Owner Personal Info
     owner_name = Column(String(100), nullable=False)
     email = Column(String(255), nullable=True)
     mobile = Column(String(15), nullable=True)
@@ -133,21 +132,15 @@ class MerchantProfile(Base):
     business_type = Column(String(50), nullable=False) # e.g., RESTAURANT, CLOTHING, DAIRY
     address = Column(String(255), nullable=False)
     shop_license_image = Column(String, nullable=True)
-    
-    # Owner KYC
     aadhaar_no = Column(String(12), nullable=False)
     aadhaar_front_image = Column(String, nullable=False)
     aadhaar_back_image = Column(String, nullable=False)
-    
-    # Verification & Controls
     verification_status = Column(String(50), default="PENDING")
     is_active = Column(Boolean, default=True)
-    
-    # Financial Details
     bank_account_no = Column(String(50), nullable=True)
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
-
+    selfie_image = Column(String(255), nullable=True)
 
 # 8. Zonal Manager (State Head) Profiles
 class ZonalManagerProfile(Base):
