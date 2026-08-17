@@ -1,7 +1,7 @@
 from typing import Optional
 from pydantic import BaseModel, Field, EmailStr
 from datetime import datetime
-
+from typing import Optional
 # Flutter app nunchi backend ki pampiche data
 class UserCreate(BaseModel):
     phone: str
@@ -195,3 +195,10 @@ class ZonalManagerProfileResponse(ZonalManagerProfileBase):
 # --- VERIFICATION REQUEST SCHEMA ---
 class VerifyRequest(BaseModel):
     status: str  # "VERIFIED" or "REJECTED"
+
+# Create a new schema just for the final activation step
+class ProfileActivation(BaseModel):
+    selfie_image: str
+    bank_account: str
+    ifsc_code: str
+    upi_id: str

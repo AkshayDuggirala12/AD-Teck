@@ -784,27 +784,6 @@ def get_manager_profile(
 # ==========================================
 #        CITY MANAGER APPROVAL ROUTES
 # ==========================================
-@app.get("/manager/pending-approvals")
-def get_manager_pending_approvals(
-    db: Session = Depends(get_db), 
-    current_user: dict = Depends(get_current_user_token)
-):
-    if current_user.get("role") != "MANAGER":
-        raise HTTPException(status_code=403, detail="Only Managers can view this.")
-    
-    # Get the manager's assigned city (zone)
-    manager_id = int(current_user.get("sub"))
-    manager_user = db.query(models.User).filter(models.User.id == manager_id).first()
-    manager_city = manager_user.zone if manager_user else "TENALI"
-    
-    # Find all partners who applied in this exact city and are PENDING
-    pending_partners = db.query(models.PartnerProfile).filter(
-        models.PartnerProfile.verification_status == "PENDING",
-        models.PartnerProfile.city == manager_city
-    ).all()
-    
-    return {"pending_partners": pending_partners}
-
 @app.patch("/manager/partners/{partner_id}/verify")
 def verify_partner(
     partner_id: int, 
@@ -853,3 +832,34 @@ def get_manager_pending_approvals(
         "pending_partners": pending_partners,
         "pending_merchants": pending_merchants
     }
+
+
+@app.patch("/zonal-manager/profile/activate")
+def activate_zonal_manager(
+    activation_data: schemas.ProfileActivation,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    manager_id = int(current_user.get("sub"))
+    profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == manager_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+        
+    if profile.verification_status != "APPROVED":
+        raise HTTPException(status_code=400, detail="You must be approved by the CEO before activating your account.")
+        
+    # Save the final details
+    profile.selfie_image = activation_data.selfie_image
+    profile.bank_account = activation_data.bank_account
+    profile.ifsc_code = activation_data.ifsc_code
+    profile.upi_id = activation_data.upi_id
+    
+    # Mark as fully active!
+    profile.is_verified = True 
+    db.commit()
+    
+    return {"message": "Account fully activated!"}
