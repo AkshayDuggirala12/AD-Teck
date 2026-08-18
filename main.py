@@ -827,6 +827,123 @@ def verify_zonal_manager(
     
     return {"message": f"Zonal Manager {manager_id} has been successfully {request.status}."}
 
+# --- ADMIN ROUTE: SEARCH ZONAL MANAGER BY ZONE ---
+@app.get("/admin/search-zone")
+def search_zone_manager(
+    query: str,
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Gatekeeper: Only Super Admin
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+        
+    zonal_managers = db.query(models.User).filter(
+        models.User.role == "ZONAL_MANAGER",
+        models.User.zone.ilike(f"%{query}%")
+    ).all()
+    
+    if not zonal_managers:
+        raise HTTPException(status_code=404, detail="No Zonal Manager found for this region.")
+        
+    results = []
+    for zm in zonal_managers:
+        profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zm.id).first()
+        if profile:
+            results.append({
+                "user_id": zm.id,
+                "role_label": "ZONAL MANAGER",
+                "phone": zm.phone,
+                "assigned_zone": zm.zone,
+                "full_name": getattr(profile, "full_name", "Unknown Name"),
+                "verification_status": getattr(profile, "verification_status", "PENDING"),
+                "selfie_image": getattr(profile, "selfie_image", None),
+                "bank_account": getattr(profile, "bank_account", None),
+                "ifsc_code": getattr(profile, "ifsc_code", None),
+                "upi_id": getattr(profile, "upi_id", None)
+            })
+            
+    return results
+
+# --- ADMIN ROUTE: SEARCH CITY MANAGER BY ZONE ---
+@app.get("/admin/search-manager")
+def search_city_manager(
+    query: str,
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Gatekeeper: Only Super Admin
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+        
+    # Search User table for City Managers where the zone contains the query string
+    city_managers = db.query(models.User).filter(
+        models.User.role == "MANAGER",
+        models.User.zone.ilike(f"%{query}%")
+    ).all()
+    
+    if not city_managers:
+        raise HTTPException(status_code=404, detail="No City Manager found for this region.")
+        
+    results = []
+    for cm in city_managers:
+        # Fetch from the ManagerProfile table instead!
+        profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == cm.id).first()
+        if profile:
+            results.append({
+                "user_id": cm.id,
+                "role_label": "CITY MANAGER", # 🔥 This tells the frontend what badge to show
+                "phone": cm.phone,
+                "assigned_zone": cm.zone,
+                "full_name": getattr(profile, "full_name", "Unknown Name"),
+                "verification_status": getattr(profile, "verification_status", "PENDING"),
+                "selfie_image": getattr(profile, "selfie_image", None),
+                "bank_account": getattr(profile, "bank_account", None),
+                "ifsc_code": getattr(profile, "ifsc_code", None),
+                "upi_id": getattr(profile, "upi_id", None)
+            })
+            
+    return results
+
+
+# --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---
+@app.get("/zonal-manager/search")
+def search_city_managers_for_zonal(
+    query: str,
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Gatekeeper: Only Zonal Managers
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    # Search City Managers by Zone OR Phone Number
+    city_managers = db.query(models.User).filter(
+        models.User.role == "MANAGER",
+        (models.User.zone.ilike(f"%{query}%")) | (models.User.phone.ilike(f"%{query}%"))
+    ).all()
+    
+    if not city_managers:
+        raise HTTPException(status_code=404, detail="No City Managers found.")
+        
+    results = []
+    for cm in city_managers:
+        profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == cm.id).first()
+        if profile:
+            results.append({
+                "user_id": cm.id,
+                "role_label": "CITY MANAGER",
+                "phone": cm.phone,
+                "assigned_zone": cm.zone,
+                "full_name": getattr(profile, "full_name", "Unknown Name"),
+                "verification_status": getattr(profile, "verification_status", "PENDING"),
+                "selfie_image": getattr(profile, "selfie_image", None),
+                "bank_account": getattr(profile, "bank_account", None),
+                "ifsc_code": getattr(profile, "ifsc_code", None),
+                "upi_id": getattr(profile, "upi_id", None)
+            })
+            
+    return results
 # ==========================================
 #         ZONAL MANAGER DASHBOARD API
 # ==========================================
