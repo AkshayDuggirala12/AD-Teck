@@ -83,7 +83,6 @@ class PartnerProfileBase(BaseModel):
     college_id_image: Optional[str] = None
 
     # NEW: Optional Financial Details
-    bank_account: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
 
@@ -118,10 +117,12 @@ class MerchantProfileBase(BaseModel):
     aadhaar_front_image: str = Field(..., min_length=5)
     aadhaar_back_image: str = Field(..., min_length=5)
 
-    # Optional Financial Info
-    bank_account_no: Optional[str] = None
+    # Optional Financial and Activation Info
+    bank_account: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
+    selfie_image: Optional[str] = None
+    is_verified: Optional[bool] = False
 
 class MerchantProfileCreate(MerchantProfileBase):
     pass

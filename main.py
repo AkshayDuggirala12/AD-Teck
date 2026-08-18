@@ -253,30 +253,34 @@ def get_all_shifts(db: Session = Depends(get_db)):
 # Partner gig accept chesinappudu hit ayye route (WITH STRICT VALIDATION)
 @app.post("/shifts/{shift_id}/accept")
 def accept_shift(shift_id: int, partner_id: int, db: Session = Depends(get_db)):
-    
-    # 1. First Validation: Ee partner meeda already edaina ACCEPTED gig unda?
     active_shift = db.query(models.Shift).filter(
         models.Shift.partner_id == partner_id,
-        models.Shift.status == "ACCEPTED"
+        models.Shift.status.in_(["ACCEPTED", "IN_PROGRESS"])
     ).first()
 
     if active_shift:
-        # Undi ante vadni ikkade apestham!
         raise HTTPException(status_code=400, detail="You already have an active gig!")
 
-    # 2. Second Validation: Asalu ee shift inka OPEN lo ne unda?
     shift = db.query(models.Shift).filter(models.Shift.id == shift_id).first()
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found")
     if shift.status != "OPEN":
         raise HTTPException(status_code=400, detail="Too late! Shift is already accepted by someone else.")
 
-    # 3. Anni perfect ga unte, ippudu update cheddam (Delete cheyakunda)
     shift.status = "ACCEPTED"
     shift.partner_id = partner_id
+
+    # Create the booking record for Check-in / Check-out tracking.
+    booking = models.ShiftBooking(
+        shift_id=shift.id,
+        partner_id=partner_id,
+        payout_status="PENDING"
+    )
+    db.add(booking)
     db.commit()
+    db.refresh(booking)
     
-    return {"message": "Shift successfully accepted", "shift_id": shift.id}
+    return {"message": "Shift successfully accepted", "shift_id": shift.id, "booking_id": booking.id}
 
 # --- CREATE OR UPDATE PARTNER PROFILE API ---
 @app.post("/partner/profile/", response_model=schemas.PartnerProfileResponse)
@@ -528,6 +532,105 @@ async def upload_document(
         "file_url": f"/{file_location}",
         "file_type": file.content_type
     }
+
+# --- UPGRADED: SELF-HEALING ACTIVE BOOKING ROUTE ---
+@app.get("/partner/active-booking")
+def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends(get_current_user_token)):
+    if token_data.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+    
+    partner_id = int(token_data.get("sub"))
+    
+    # 1. Look for ANY active shift in the Shift table first (Catches yesterday's ghost data!)
+    shift = db.query(models.Shift).filter(
+        models.Shift.partner_id == partner_id,
+        models.Shift.status.in_(["ACCEPTED", "IN_PROGRESS"])
+    ).first()
+    
+    if not shift:
+        raise HTTPException(status_code=404, detail="No active gigs found.")
+        
+    # 2. Check if the new ShiftBooking exists for this shift
+    booking = db.query(models.ShiftBooking).filter(
+        models.ShiftBooking.shift_id == shift.id,
+        models.ShiftBooking.payout_status == "PENDING"
+    ).first()
+    
+    # 3. 🚨 SELF-HEALING LOGIC 🚨
+    # If they have an accepted shift from yesterday but no booking, create it instantly!
+    if not booking:
+        booking = models.ShiftBooking(
+            shift_id=shift.id,
+            partner_id=partner_id,
+            payout_status="PENDING"
+        )
+        db.add(booking)
+        db.commit()
+        db.refresh(booking)
+        print(f"🛠️ Self-healed missing booking for Partner ID: {partner_id}")
+        
+    # 4. Fetch Merchant details for the Google Map
+    merchant_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == shift.merchant_id).first()
+    merchant_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+    
+    return {
+        "id": booking.id,
+        "shift_id": booking.shift_id,
+        "check_in_time": booking.check_in_time,
+        "role_category": shift.role_category,
+        "pay_rate": shift.pay_rate,
+        "merchant_name": merchant_profile.full_name if merchant_profile else "Merchant",
+        "merchant_phone": merchant_user.phone if merchant_user else "N/A",
+        "merchant_address": merchant_profile.current_address if merchant_profile else "Tenali, Andhra Pradesh"
+    }
+
+
+# --- MERCHANT ROUTE TO SEE PARTNER DETAILS ---
+@app.get("/merchant/my-gigs")
+def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(get_current_user_token)):
+    if token_data.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+
+    merchant_id = int(token_data.get("sub"))
+    shifts = (
+        db.query(models.Shift)
+        .filter(models.Shift.merchant_id == merchant_id)
+        .order_by(models.Shift.id.desc())
+        .all()
+    )
+
+    result = []
+    for shift in shifts:
+        shift_data = {
+            "id": shift.id,
+            "role_category": shift.role_category,
+            "pay_rate": shift.pay_rate,
+            "status": shift.status,
+            "start_time": shift.start_time,
+            "partner": None,
+        }
+
+        if shift.partner_id:
+            partner = (
+                db.query(models.PartnerProfile)
+                .filter(models.PartnerProfile.user_id == shift.partner_id)
+                .first()
+            )
+            partner_user = db.query(models.User).filter(models.User.id == shift.partner_id).first()
+
+            if partner and partner_user:
+                shift_data["partner"] = {
+                    "name": partner.full_name,
+                    "phone": partner_user.phone,
+                    "aadhaar_no": partner.aadhaar_no,
+                    # Partner profiles do not currently store a selfie image.
+                    "selfie": None,
+                }
+
+        result.append(shift_data)
+
+    return result
+
 
 # 1. Check-In API Endpoint
 @app.post("/bookings/{booking_id}/check-in")
