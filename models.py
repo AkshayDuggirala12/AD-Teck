@@ -69,6 +69,7 @@ class ManagerProfile(Base):
     # Admin Controls (Super Admin manages these)
     verification_status = Column(String(50), default="PENDING")
     is_active = Column(Boolean, default=True) 
+    hold_until = Column(DateTime, nullable=True) # Tracks when the suspension ends
     
     # Financial Details (Filled after Super Admin Verification)
     bank_account = Column(String(50), nullable=True) # <-- THE FIX
@@ -162,6 +163,7 @@ class ZonalManagerProfile(Base):
     # Admin Controls (CEO manages these)
     verification_status = Column(String(50), default="PENDING")
     is_active = Column(Boolean, default=True) 
+    hold_until = Column(DateTime, nullable=True) # Tracks when the suspension ends
     
     # Payroll Details
     bank_account_no = Column(String(50), nullable=True)

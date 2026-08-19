@@ -104,26 +104,43 @@ def reset_database():
 # Login API Endpoint
 @app.post("/login", response_model=schemas.Token)
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    # Swagger UI lo 'username' field untundi, andulo manam phone number istham
     user = db.query(models.User).filter(models.User.phone == form_data.username).first()
-    
     if not user:
         raise HTTPException(status_code=400, detail="User not found with this phone number")
-        
-    # Partner profile nunchi training status techukuntunnam
+
+    # Disciplinary logic: Check Manager & Zonal Manager status before login.
+    if user.role in ["MANAGER", "ZONAL_MANAGER"]:
+        profile = None
+        if user.role == "MANAGER":
+            profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == user.id).first()
+        elif user.role == "ZONAL_MANAGER":
+            profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == user.id).first()
+
+        if profile:
+            if profile.verification_status == "REJECTED":
+                raise HTTPException(status_code=403, detail="ACCOUNT_TERMINATED")
+
+            if profile.verification_status == "HOLD" and profile.hold_until:
+                if datetime.utcnow() < profile.hold_until:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"ACCOUNT_ON_HOLD|{profile.hold_until.isoformat()}",
+                    )
+
+                # The hold has expired, so restore the account automatically.
+                profile.verification_status = "APPROVED"
+                profile.hold_until = None
+                db.commit()
+
+    # Partner training status logic
     training_status = False
     if user.role == "PARTNER":
         partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user.id).first()
         if partner:
             training_status = partner.is_training_completed
 
-    # Token generate chesthunnam (user_id, role, training_status anni token lo peduthunnam)
     access_token = auth.create_access_token(
-        data={
-            "sub": str(user.id), 
-            "role": user.role, 
-            "training_completed": training_status
-        }
+        data={"sub": str(user.id), "role": user.role, "training_completed": training_status}
     )
     return {"access_token": access_token, "token_type": "bearer"}
 
@@ -813,19 +830,23 @@ def verify_zonal_manager(
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Security: ONLY the Super Admin (CEO) can approve State Heads
     if current_user.get("role") != "ADMIN":
         raise HTTPException(status_code=403, detail="Super Admin access required.")
-        
+
     manager = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == manager_id).first()
-    
     if not manager:
         raise HTTPException(status_code=404, detail="Zonal Manager profile not found.")
-        
+
     manager.verification_status = request.status
+
+    # Save the hold time, or clear it if approved/rejected.
+    if request.status == "HOLD":
+        manager.hold_until = request.hold_until
+    else:
+        manager.hold_until = None
+
     db.commit()
-    
-    return {"message": f"Zonal Manager {manager_id} has been successfully {request.status}."}
+    return {"message": f"Zonal Manager {manager_id} has been successfully updated to {request.status}."}
 
 # --- ADMIN ROUTE: SEARCH ZONAL MANAGER BY ZONE ---
 @app.get("/admin/search-zone")
@@ -904,6 +925,31 @@ def search_city_manager(
             })
             
     return results
+
+@app.patch("/admin/city-managers/{manager_id}/verify")
+def admin_verify_city_manager(
+    manager_id: int, 
+    request: schemas.VerifyRequest,
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    manager = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == manager_id).first()
+    if not manager:
+        raise HTTPException(status_code=404, detail="City Manager profile not found.")
+
+    manager.verification_status = request.status
+
+    # Save the hold time, or clear it if approved/rejected.
+    if request.status == "HOLD":
+        manager.hold_until = request.hold_until
+    else:
+        manager.hold_until = None
+
+    db.commit()
+    return {"message": f"City Manager {manager_id} has been successfully updated to {request.status}."}
 
 
 # --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---

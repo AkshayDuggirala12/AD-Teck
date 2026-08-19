@@ -195,7 +195,8 @@ class ZonalManagerProfileResponse(ZonalManagerProfileBase):
 
 # --- VERIFICATION REQUEST SCHEMA ---
 class VerifyRequest(BaseModel):
-    status: str  # "VERIFIED" or "REJECTED"
+    status: str  # "APPROVED", "HOLD", or "REJECTED"
+    hold_until: Optional[datetime] = None # Accepts the expiration time
 
 # Create a new schema just for the final activation step
 class ProfileActivation(BaseModel):
