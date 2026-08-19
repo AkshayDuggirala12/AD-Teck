@@ -118,11 +118,11 @@ class MerchantProfileBase(BaseModel):
     aadhaar_back_image: str = Field(..., min_length=5)
 
     # Optional Financial and Activation Info
-    bank_account: Optional[str] = None
+    bank_account_no: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
     selfie_image: Optional[str] = None
-    is_verified: Optional[bool] = False
+    is_active: Optional[bool] = False
 
 class MerchantProfileCreate(MerchantProfileBase):
     pass

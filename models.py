@@ -49,7 +49,7 @@ class PartnerProfile(Base):
     bank_account_no = Column(String(50), nullable=True)
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
-
+    selfie_image = Column(String(255), nullable=True)
 
 # 3. Manager Profiles Table
 class ManagerProfile(Base):
@@ -169,4 +169,5 @@ class ZonalManagerProfile(Base):
     bank_account_no = Column(String(50), nullable=True)
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
-
+    selfie_image = Column(String(255), nullable=True)
+    is_verified = Column(Boolean, default=False)

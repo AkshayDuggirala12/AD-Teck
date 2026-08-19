@@ -358,6 +358,36 @@ def create_or_update_partner_profile(
     db.refresh(db_profile)
     return db_profile
 
+    # --- PARTNER PHASE 2 ACTIVATION ---
+@app.patch("/partner/profile/activate")
+def activate_partner(
+    activation_data: schemas.ProfileActivation,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+        
+    if profile.verification_status != "APPROVED":
+        raise HTTPException(status_code=400, detail="You must be approved by the City Manager before activating your account.")
+        
+    # Save the final payroll details
+    profile.selfie_image = activation_data.selfie_image
+    profile.bank_account_no = activation_data.bank_account
+    profile.ifsc_code = activation_data.ifsc_code
+    profile.upi_id = activation_data.upi_id
+    
+    profile.is_verified = True 
+    db.commit()
+    
+    return {"message": "Partner Account fully activated!"}
+
 # --- CREATE OR UPDATE MANAGER PROFILE API ---
 @app.post("/manager/profile/", response_model=schemas.ManagerProfileResponse)
 def create_or_update_manager_profile(
@@ -433,6 +463,7 @@ def get_merchant_profile(
     return db_profile
 
 # --- MERCHANT PHASE 2 ACTIVATION ---
+# --- MERCHANT PHASE 2 ACTIVATION ---
 @app.patch("/merchant/profile/activate")
 def activate_merchant(
     activation_data: schemas.ProfileActivation,
@@ -452,11 +483,12 @@ def activate_merchant(
         raise HTTPException(status_code=400, detail="You must be approved by the City Manager before activating your account.")
         
     profile.selfie_image = activation_data.selfie_image
-    profile.bank_account = activation_data.bank_account
+    profile.bank_account_no = activation_data.bank_account
     profile.ifsc_code = activation_data.ifsc_code
     profile.upi_id = activation_data.upi_id
     
-    profile.is_verified = True 
+    # 🔥 FIX: Changed to 'is_active'
+    profile.is_active = True 
     db.commit()
     
     return {"message": "Merchant Account fully activated!"}
@@ -596,9 +628,9 @@ def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends
         "check_in_time": booking.check_in_time,
         "role_category": shift.role_category,
         "pay_rate": shift.pay_rate,
-        "merchant_name": merchant_profile.full_name if merchant_profile else "Merchant",
+        "merchant_name": merchant_profile.business_name if merchant_profile else "Merchant", # 🔥 Changed to business_name
         "merchant_phone": merchant_user.phone if merchant_user else "N/A",
-        "merchant_address": merchant_profile.current_address if merchant_profile else "Tenali, Andhra Pradesh"
+        "merchant_address": merchant_profile.address if merchant_profile else "Tenali, Andhra Pradesh" # 🔥 Changed to address
     }
 
 
@@ -1206,13 +1238,12 @@ def activate_zonal_manager(
     if profile.verification_status != "APPROVED":
         raise HTTPException(status_code=400, detail="You must be approved by the CEO before activating your account.")
         
-    # Save the final details
+    # 🔥 FIXED: Correctly mapping the payload to the database columns
     profile.selfie_image = activation_data.selfie_image
-    profile.bank_account = activation_data.bank_account
+    profile.bank_account_no = activation_data.bank_account
     profile.ifsc_code = activation_data.ifsc_code
     profile.upi_id = activation_data.upi_id
     
-    # Mark as fully active!
     profile.is_verified = True 
     db.commit()
     
