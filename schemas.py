@@ -204,3 +204,22 @@ class ProfileActivation(BaseModel):
     bank_account: str
     ifsc_code: str
     upi_id: str
+
+# --- ADMIN INVITE SCHEMAS ---
+class InviteZonalManagerRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="Manager's mobile number")
+    assigned_zone: str = Field(..., min_length=2, description="The macro-region they control")
+
+    # --- ZONAL MANAGER INVITE SCHEMAS ---
+class InviteCityManagerRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="City Manager's mobile number")
+    assigned_city: str = Field(..., min_length=2, description="The specific city they will control")
+
+# --- CITY MANAGER INVITE SCHEMAS ---
+class InviteMerchantRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
+
+# --- PARTNER PUBLIC REGISTRATION SCHEMA ---
+class PartnerRegisterRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="Partner's mobile number")
+    city: str = Field(..., min_length=2, description="The city they want to work in (e.g., Tenali)")

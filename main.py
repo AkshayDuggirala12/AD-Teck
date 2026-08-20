@@ -144,6 +144,30 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     )
     return {"access_token": access_token, "token_type": "bearer"}
 
+@app.post("/partner/register")
+def register_partner(request: schemas.PartnerRegisterRequest, db: Session = Depends(get_db)):
+    # 1. Check if this phone number is already registered
+    existing_user = db.query(models.User).filter(models.User.phone == request.phone).first()
+    if existing_user:
+        raise HTTPException(status_code=400, detail="Phone number already registered. Please proceed to login.")
+
+    # 2. Create the User row for the Partner
+    # Note: In a massive scale setup, you would have a database table mapping 'City' to 'Zone'. 
+    # For now, we lock their city and let the City Manager of that area manage them.
+    new_user = models.User(
+        phone=request.phone,
+        role="PARTNER",
+        city=request.city
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    return {
+        "message": f"Partner registered successfully for {request.city}! Please login to complete onboarding.", 
+        "user_id": new_user.id
+    }
+
 # Create User API Endpoint
 @app.post("/users/", response_model=schemas.UserResponse)
 def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
@@ -983,6 +1007,36 @@ def admin_verify_city_manager(
     db.commit()
     return {"message": f"City Manager {manager_id} has been successfully updated to {request.status}."}
 
+@app.post("/admin/invite-zonal-manager")
+def invite_zonal_manager(
+    request: schemas.InviteZonalManagerRequest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    # 1. Gatekeeper: Only Super Admin can do this
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    # 2. Check if this phone number is already registered
+    existing_user = db.query(models.User).filter(models.User.phone == request.phone).first()
+    if existing_user:
+        raise HTTPException(status_code=400, detail="User with this phone number already exists.")
+
+    # 3. Create the pre-authorized User row for the Zonal Manager
+    new_user = models.User(
+        phone=request.phone,
+        role="ZONAL_MANAGER",
+        zone=request.assigned_zone
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    return {
+        "message": f"Zonal Manager invited successfully for {request.assigned_zone}!", 
+        "user_id": new_user.id
+    }
+
 
 # --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---
 @app.get("/zonal-manager/search")
@@ -1076,6 +1130,42 @@ def verify_city_manager(
     db.commit()
     return {"message": f"City Manager successfully {request.status}."}
 
+@app.post("/zonal-manager/invite-manager")
+def invite_city_manager(
+    request: schemas.InviteCityManagerRequest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    # 1. Gatekeeper: Only Zonal Managers can invite City Managers
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Zonal Manager access required.")
+    
+    # 2. Get the Zonal Manager's assigned zone so the City Manager inherits it
+    zm_user = db.query(models.User).filter(models.User.id == int(current_user.get("sub"))).first()
+    if not zm_user or not zm_user.zone:
+        raise HTTPException(status_code=400, detail="Zonal Manager's zone is not configured properly.")
+
+    # 3. Check if this phone number is already registered
+    existing_user = db.query(models.User).filter(models.User.phone == request.phone).first()
+    if existing_user:
+        raise HTTPException(status_code=400, detail="User with this phone number already exists.")
+
+    # 4. Create the pre-authorized User row for the City Manager
+    new_user = models.User(
+        phone=request.phone,
+        role="MANAGER",
+        zone=zm_user.zone,          # 🔥 Automatically inherits the Zonal Manager's macro-region
+        city=request.assigned_city  # 🔥 Assigns the micro-city (e.g., "Kavali")
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    return {
+        "message": f"City Manager invited successfully for {request.assigned_city} under {zm_user.zone}!", 
+        "user_id": new_user.id
+    }
+
 # --- GET PARTNER PROFILE API ---
 @app.get("/partner/profile/", response_model=schemas.PartnerProfileResponse)
 def get_partner_profile(
@@ -1165,6 +1255,42 @@ def verify_partner(
     db.commit()
     
     return {"message": f"Partner successfully {request.status}."}
+
+@app.post("/manager/invite-merchant")
+def invite_merchant(
+    request: schemas.InviteMerchantRequest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    # 1. Gatekeeper: Only City Managers can invite confidential merchants
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="City Manager access required.")
+    
+    # 2. Get the City Manager's assigned zone and city so the Merchant inherits them exactly
+    cm_user = db.query(models.User).filter(models.User.id == int(current_user.get("sub"))).first()
+    if not cm_user or not cm_user.city:
+        raise HTTPException(status_code=400, detail="City Manager's territory is not configured properly.")
+
+    # 3. Check if this phone number is already registered
+    existing_user = db.query(models.User).filter(models.User.phone == request.phone).first()
+    if existing_user:
+        raise HTTPException(status_code=400, detail="Merchant with this phone number already exists.")
+
+    # 4. Create the pre-authorized User row for the Merchant
+    new_user = models.User(
+        phone=request.phone,
+        role="MERCHANT",
+        zone=cm_user.zone,  # 🔥 Auto-inherits the macro-region
+        city=cm_user.city   # 🔥 Auto-inherits the specific city (e.g., "Tenali")
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    return {
+        "message": f"Confidential Merchant invite created successfully for {cm_user.city}!", 
+        "user_id": new_user.id
+    }
 
 # --- MERCHANT APPROVAL ROUTE ---
 @app.patch("/manager/merchants/{merchant_id}/verify")
