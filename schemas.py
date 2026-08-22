@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Optional, List
 from pydantic import BaseModel, Field, EmailStr
 from datetime import datetime
 from typing import Optional
@@ -85,6 +85,9 @@ class PartnerProfileBase(BaseModel):
     # NEW: Optional Financial Details
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
+
+    # new : array to hold specific skill
+    skills: Optional[List[str]] = []
 
 class PartnerProfileCreate(PartnerProfileBase):
     pass

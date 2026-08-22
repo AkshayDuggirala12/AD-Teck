@@ -1,6 +1,7 @@
 import math
 import os
 import shutil
+import random
 from typing import Dict, List
 import asyncio
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile
@@ -190,56 +191,42 @@ def get_user(user_id: int, db: Session = Depends(get_db)):
         
     return db_user
 
-# Cascading Dispatch Algorithm (with Campus Gig Logic)
+# --- RAPIDO STYLE INSTANT DISPATCH RADAR ---
 async def dispatch_shift_notifications(
     shift_id: int,
     merchant_lat: float,
     merchant_lng: float,
+    role_category: str,
+    is_tier_2: bool = False,
     is_campus_only: bool = False,
     target_college: str = None
 ):
     db = SessionLocal()
     try:
+        # 1. Scan for ALL online partners in the city
         partners = db.query(models.PartnerProfile).filter(models.PartnerProfile.is_online == True).all()
-
-        # Wave 1: 0 to 20 km check
         for p in partners:
-            # --- CAMPUS GIG FILTER LOGIC ---
+            # 2. Campus Logic: If it's a student gig, block non-students
             if is_campus_only:
                 if not p.is_student or p.college_name != target_college:
                     continue
-
-            dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat), float(p.lng))
-            if dist <= 20.0:
+            # 3. 🚨 TIER 2 SKILL LOCK: If it's a skilled gig (like Biryani Chef),
+            # check if the partner actually has that skill!
+            if is_tier_2:
+                if not p.skills or role_category not in p.skills:
+                    continue # Skip this partner, they don't have the skill
+            # 4. 📍 THE 5KM RADAR PING
+            dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat or 0), float(p.lng or 0))
+            if dist <= 5.0:
                 message = {
-                    "title": f"New Campus Job at {target_college}! 🎓" if is_campus_only else "New Job Alert! 🔔",
+                    "title": f"🚨 INSTANT GIG: {role_category}!",
                     "shift_id": shift_id,
                     "distance": round(dist, 2),
-                    "message": "Exclusive gig for students!" if is_campus_only else "New shift available near you!"
+                    "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
                 }
+                # Fire the ping to their phone!
                 await manager.send_personal_message(message, p.user_id)
 
-        await asyncio.sleep(60)
-
-        db.commit()
-        shift = db.query(models.Shift).filter(models.Shift.id == shift_id).first()
-
-        if shift and shift.status == "OPEN":
-            # Wave 2: 20 to 40 km check
-            for p in partners:
-                if is_campus_only:
-                    if not p.is_student or p.college_name != target_college:
-                        continue
-
-                dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat), float(p.lng))
-                if 20.0 < dist <= 40.0:
-                    message = {
-                        "title": f"Expanded Campus Alert! 🚀" if is_campus_only else "Expanded Job Alert! 🚀",
-                        "shift_id": shift_id,
-                        "distance": round(dist, 2),
-                        "message": "High demand! New shift available in 40km radius!"
-                    }
-                    await manager.send_personal_message(message, p.user_id)
     finally:
         db.close()
 
@@ -273,11 +260,25 @@ def create_shift(
     merchant_lat = 16.4419
     merchant_lng = 80.6225
 
+    # 🚀 TIER 1 VS TIER 2 DETECTOR
+    TIER_1_ROLES = [
+        "Service Boy", "Kitchen Helper", "Dishwasher", "Stock Loader",
+        "Bag Packer", "Event Setup Crew", "Ticket Checker", "Warehouse Packer",
+        "Xerox/Print Boy", "Queue Manager", "Floor Sweeper", "Vehicle Washer",
+        "Fabric Sorter", "Measurement Assistant"
+    ]
+
+    # If the requested role is NOT in the Tier 1 list, it requires verified skills!
+    is_tier_2 = db_shift.role_category not in TIER_1_ROLES
+
+    # Fire the Rapido Dispatch Radar
     background_tasks.add_task(
         dispatch_shift_notifications,
         db_shift.id,
         merchant_lat,
         merchant_lng,
+        db_shift.role_category,
+        is_tier_2,
         db_shift.is_campus_only,
         db_shift.target_college
     )
@@ -311,10 +312,14 @@ def accept_shift(shift_id: int, partner_id: int, db: Session = Depends(get_db)):
     shift.status = "ACCEPTED"
     shift.partner_id = partner_id
 
+    # 🚀 GENERATE THE RAPIDO OTP
+    otp_code = str(random.randint(1000, 9999))
+
     # Create the booking record for Check-in / Check-out tracking.
     booking = models.ShiftBooking(
         shift_id=shift.id,
         partner_id=partner_id,
+        start_otp=otp_code, # <-- Save OTP to database
         payout_status="PENDING"
     )
     db.add(booking)
@@ -346,6 +351,7 @@ def create_or_update_partner_profile(
         db_profile.aadhaar_front_image = profile.aadhaar_front_image
         db_profile.aadhaar_back_image = profile.aadhaar_back_image
         db_profile.is_student = profile.is_student
+        db_profile.skills = profile.skills
 
         if profile.is_student:
             db_profile.college_name = profile.college_name
@@ -370,6 +376,7 @@ def create_or_update_partner_profile(
             aadhaar_front_image=profile.aadhaar_front_image,
             aadhaar_back_image=profile.aadhaar_back_image,
             is_student=profile.is_student,
+            skills=profile.skills, # 🚀 THE NEW FIELD
             college_name=profile.college_name if profile.is_student else None,
             college_id_image=profile.college_id_image if profile.is_student else None,
             verification_status="PENDING",
@@ -635,6 +642,7 @@ def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends
         booking = models.ShiftBooking(
             shift_id=shift.id,
             partner_id=partner_id,
+            start_otp=str(random.randint(1000, 9999)), # Generate OTP so check-in isn't stuck on a null OTP
             payout_status="PENDING"
         )
         db.add(booking)
@@ -649,6 +657,7 @@ def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends
     return {
         "id": booking.id,
         "shift_id": booking.shift_id,
+        "start_otp": booking.start_otp, # 🚀 NEW: Send OTP to Partner UI
         "check_in_time": booking.check_in_time,
         "role_category": shift.role_category,
         "pay_rate": shift.pay_rate,
@@ -663,7 +672,6 @@ def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends
 def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(get_current_user_token)):
     if token_data.get("role") != "MERCHANT":
         raise HTTPException(status_code=403, detail="Not authorized.")
-
     merchant_id = int(token_data.get("sub"))
     shifts = (
         db.query(models.Shift)
@@ -671,7 +679,6 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
         .order_by(models.Shift.id.desc())
         .all()
     )
-
     result = []
     for shift in shifts:
         shift_data = {
@@ -681,33 +688,33 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
             "status": shift.status,
             "start_time": shift.start_time,
             "partner": None,
+            "booking_id": None # 🚀 NEW: We need this so the Merchant can verify the OTP
         }
-
         if shift.partner_id:
-            partner = (
-                db.query(models.PartnerProfile)
-                .filter(models.PartnerProfile.user_id == shift.partner_id)
-                .first()
-            )
+            partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == shift.partner_id).first()
             partner_user = db.query(models.User).filter(models.User.id == shift.partner_id).first()
-
+            # 🚀 NEW: Fetch the active booking to get its ID
+            booking = db.query(models.ShiftBooking).filter(
+                models.ShiftBooking.shift_id == shift.id,
+                models.ShiftBooking.payout_status == "PENDING"
+            ).first()
+            
+            if booking:
+                shift_data["booking_id"] = booking.id
             if partner and partner_user:
                 shift_data["partner"] = {
                     "name": partner.full_name,
                     "phone": partner_user.phone,
                     "aadhaar_no": partner.aadhaar_no,
-                    # Partner profiles do not currently store a selfie image.
                     "selfie": None,
                 }
-
         result.append(shift_data)
-
     return result
 
 
 # 1. Check-In API Endpoint
 @app.post("/bookings/{booking_id}/check-in")
-def check_in_shift(booking_id: int, db: Session = Depends(get_db)):
+def check_in_shift(booking_id: int, otp: str, db: Session = Depends(get_db)):
     # Booking unna ledha check cheyadam
     booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
     if not booking:
@@ -715,11 +722,21 @@ def check_in_shift(booking_id: int, db: Session = Depends(get_db)):
         
     if booking.check_in_time:
         raise HTTPException(status_code=400, detail="Already checked in!")
-        
+
+    # 🔒 THE SECURE HANDSHAKE
+    if booking.start_otp != otp:
+        raise HTTPException(status_code=400, detail="Invalid OTP! Please ask the partner for the correct 4-digit code.")
+
     booking.check_in_time = datetime.utcnow()
+
+    # Change the main shift status to "IN PROGRESS" so the Merchant dashboard updates
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if shift:
+        shift.status = "IN_PROGRESS"
+
     db.commit()
     db.refresh(booking)
-    return {"message": "Check-in successful!", "check_in_time": booking.check_in_time}
+    return {"message": "OTP Verified! Shift started successfully.", "check_in_time": booking.check_in_time}
 
 # 2. Check-Out & Payout API Endpoint
 @app.post("/bookings/{booking_id}/check-out")
@@ -739,6 +756,10 @@ def check_out_shift(booking_id: int, payment_mode: str = "CASH", db: Session = D
     
     # Calculate payout with 0% platform fee
     shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+
+    # 🐛 THE BUG FIX: Actually tell the Shift table the job is over!
+    shift.status = "COMPLETED"
+
     total_pay = float(shift.pay_rate)
     commission = round(total_pay * PLATFORM_COMMISSION_RATE, 2)
     partner_amt = total_pay - commission
@@ -1324,7 +1345,7 @@ def get_manager_pending_approvals(
     
     manager_id = int(current_user.get("sub"))
     manager_user = db.query(models.User).filter(models.User.id == manager_id).first()
-    manager_city = manager_user.zone if manager_user else "TENALI"
+    manager_city = manager_user.city if manager_user and manager_user.city else (manager_user.zone if manager_user else "TENALI")
     
     # Partners match perfectly using their profile city
     pending_partners = db.query(models.PartnerProfile).filter(
@@ -1332,12 +1353,12 @@ def get_manager_pending_approvals(
         models.PartnerProfile.city == manager_city
     ).all()
     
-    # 🚨 MERCHANTS FIX: Join with the User table to check the 'zone' they registered with!
+    # 🚨 MERCHANTS FIX: Changed models.User.zone to models.User.city!
     pending_merchants = db.query(models.MerchantProfile).join(
         models.User, models.MerchantProfile.user_id == models.User.id
     ).filter(
         models.MerchantProfile.verification_status == "PENDING",
-        models.User.zone == manager_city
+        models.User.city == manager_city # ✅ BUG FIXED HERE
     ).all()
     
     return {

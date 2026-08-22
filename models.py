@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, Numeric, ForeignKey, DateTime
+from sqlalchemy import Column, Integer, String, Boolean, Numeric, ForeignKey, DateTime, JSON
 from sqlalchemy.sql import func
 from database import Base
 
@@ -57,6 +57,7 @@ class PartnerProfile(Base):
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
+    skills = Column(JSON, default=[])
 
 # 3. Manager Profiles Table
 class ManagerProfile(Base):
@@ -110,6 +111,10 @@ class ShiftBooking(Base):
     id = Column(Integer, primary_key=True, index=True)
     shift_id = Column(Integer, ForeignKey("shifts.id", ondelete="CASCADE"))
     partner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+
+    # 🚀 NEW: Rapido-style OTP code
+    start_otp = Column(String(4), nullable=True)
+
     check_in_time = Column(DateTime)
     check_out_time = Column(DateTime)
     payout_status = Column(String(20), default="PENDING")
