@@ -226,3 +226,7 @@ class InviteMerchantRequest(BaseModel):
 class PartnerRegisterRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="Partner's mobile number")
     city: str = Field(..., min_length=2, description="The city they want to work in (e.g., Tenali)")
+
+class InviteMerchantRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
+    business_type: str = Field(..., description="Selected from dropdown or 'Other' input")

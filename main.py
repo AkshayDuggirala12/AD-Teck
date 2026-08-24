@@ -494,7 +494,6 @@ def get_merchant_profile(
     return db_profile
 
 # --- MERCHANT PHASE 2 ACTIVATION ---
-# --- MERCHANT PHASE 2 ACTIVATION ---
 @app.patch("/merchant/profile/activate")
 def activate_merchant(
     activation_data: schemas.ProfileActivation,
@@ -523,6 +522,20 @@ def activate_merchant(
     db.commit()
     
     return {"message": "Merchant Account fully activated!"}
+
+@app.get("/business-types")
+def get_business_types(db: Session = Depends(get_db)):
+    # This automatically finds every unique business type you've ever saved!
+    types = db.query(models.MerchantProfile.business_type).distinct().all()
+    
+    # We provide a default list just in case the database is empty on day 1
+    default_types = ["RESTAURANT", "CLOUD KITCHEN", "SHOPPING MALL", "RETAIL SHOP", "CSC / MEE SEVA", "DAIRY"]
+    
+    # Merge defaults with anything new the Managers have typed in
+    db_types = [t[0] for t in types if t[0]]
+    combined_types = list(set(default_types + db_types))
+    
+    return {"business_types": combined_types}
 
 @app.post("/bookings/", response_model=schemas.BookingResponse)
 def book_shift(

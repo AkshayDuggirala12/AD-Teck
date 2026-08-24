@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from passlib.context import CryptContext
 
 # Secret key for JWT (Idi evariki teliyakudadhu)
-SECRET_KEY = "tenali_gig_super_secret_key_123"
+SECRET_KEY = "tenali_gig_super_secret_key_12345_secure"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7 # 7 days token validity
 
