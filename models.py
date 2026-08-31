@@ -13,6 +13,7 @@ class User(Base):
     # 🌍 THE NEW HIERARCHY
     zone = Column(String, index=True, nullable=True) # e.g., "VIJAYAWADA ZONE"
     city = Column(String, index=True, nullable=True) # e.g., "TENALI"
+    business_type = Column(String(50), nullable=True)
     
     # 🕒 TIMESTAMP TRACKING
     created_at = Column(DateTime, server_default=func.now())
@@ -40,7 +41,8 @@ class PartnerProfile(Base):
     is_student = Column(Boolean, default=False)
     college_name = Column(String(150), nullable=True)
     college_id_image = Column(String, nullable=True)
-
+    # NEW: Mobility Details
+    has_driving_license = Column(Boolean, default=False) 
     # Verification & Status
     is_verified = Column(Boolean, default=False)
     verification_status = Column(String(50), default="PENDING")

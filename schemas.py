@@ -13,11 +13,12 @@ class UserResponse(BaseModel):
     id: int
     phone: str
     role: str
+    city: Optional[str] = None 
+    business_type: Optional[str] = None 
     created_at: datetime
 
     class Config:
-        from_attributes = True # This helps Pydantic read SQLAlchemy models
-        # --- SHIFT SCHEMAS ---
+        from_attributes = True
 
 class ShiftCreate(BaseModel):
     merchant_id: int
@@ -77,6 +78,7 @@ class PartnerProfileBase(BaseModel):
     aadhaar_back_image: str = Field(..., min_length=5)
 
     is_student: bool
+    has_driving_license: bool = False
 
     # Optional fields (Only validated if provided)
     college_name: Optional[str] = None

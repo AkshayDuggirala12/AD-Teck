@@ -182,14 +182,22 @@ def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
 
 @app.get("/users/{user_id}", response_model=schemas.UserResponse)
 def get_user(user_id: int, db: Session = Depends(get_db)):
-    # DB లో ఆ ID తో ఉన్న యూజర్ ని వెతకడం
     db_user = db.query(models.User).filter(models.User.id == user_id).first()
-    
-    # ఒకవేళ యూజర్ లేకపోతే ఎర్రర్ చూపించడం
     if db_user is None:
         raise HTTPException(status_code=404, detail="User not found")
         
     return db_user
+
+@app.get("/users/me", response_model=schemas.UserResponse)
+def get_current_user_info(
+    db: Session = Depends(get_db), 
+    token_data: dict = Depends(get_current_user_token)
+):
+    user_id = int(token_data.get("sub"))
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
 
 # --- RAPIDO STYLE INSTANT DISPATCH RADAR ---
 async def dispatch_shift_notifications(
@@ -1314,8 +1322,9 @@ def invite_merchant(
     new_user = models.User(
         phone=request.phone,
         role="MERCHANT",
-        zone=cm_user.zone,  # 🔥 Auto-inherits the macro-region
-        city=cm_user.city   # 🔥 Auto-inherits the specific city (e.g., "Tenali")
+        zone=cm_user.zone,  
+        city=cm_user.city,  
+        business_type=request.business_type # 🔥 BUG FIX: Save it here!
     )
     db.add(new_user)
     db.commit()
