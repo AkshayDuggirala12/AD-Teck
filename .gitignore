@@ -10,3 +10,4 @@ static/uploads/
 
 # Database files (if you ever use SQLite locally instead of Postgres)
 *.db
+static/uploads/
