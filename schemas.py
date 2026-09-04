@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Optional, List
 from pydantic import BaseModel, Field, EmailStr
 from datetime import datetime
 from typing import Optional
@@ -13,11 +13,12 @@ class UserResponse(BaseModel):
     id: int
     phone: str
     role: str
+    city: Optional[str] = None 
+    business_type: Optional[str] = None 
     created_at: datetime
 
     class Config:
-        from_attributes = True # This helps Pydantic read SQLAlchemy models
-        # --- SHIFT SCHEMAS ---
+        from_attributes = True
 
 class ShiftCreate(BaseModel):
     merchant_id: int
@@ -77,15 +78,18 @@ class PartnerProfileBase(BaseModel):
     aadhaar_back_image: str = Field(..., min_length=5)
 
     is_student: bool
+    has_driving_license: bool = False
 
     # Optional fields (Only validated if provided)
     college_name: Optional[str] = None
     college_id_image: Optional[str] = None
 
     # NEW: Optional Financial Details
-    bank_account_no: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
+
+    # new : array to hold specific skill
+    skills: Optional[List[str]] = []
 
 class PartnerProfileCreate(PartnerProfileBase):
     pass
@@ -118,10 +122,12 @@ class MerchantProfileBase(BaseModel):
     aadhaar_front_image: str = Field(..., min_length=5)
     aadhaar_back_image: str = Field(..., min_length=5)
 
-    # Optional Financial Info
+    # Optional Financial and Activation Info
     bank_account_no: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
+    selfie_image: Optional[str] = None
+    is_active: Optional[bool] = False
 
 class MerchantProfileCreate(MerchantProfileBase):
     pass
@@ -142,18 +148,18 @@ class EarningsResponse(BaseModel):
 
 # --- MANAGER PROFILE SCHEMAS ---
 class ManagerProfileBase(BaseModel):
-    full_name: str = Field(..., min_length=3)
-    email: EmailStr = Field(...)
-    assigned_city: str = Field(..., min_length=2)
-    
-    aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
-    aadhaar_front_image: str = Field(..., min_length=5)
-    aadhaar_back_image: str = Field(..., min_length=5)
-    
-    current_address: Optional[str] = None
-    bank_account_no: Optional[str] = None
+    full_name: str
+    email: str
+    assigned_city: str
+    current_address: str
+    aadhaar_no: str
+    aadhaar_front_image: str
+    aadhaar_back_image: str
+
+    bank_account: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
+    selfie_image: Optional[str] = None
 
 class ManagerProfileCreate(ManagerProfileBase):
     pass
@@ -164,13 +170,15 @@ class ManagerProfileResponse(ManagerProfileBase):
     is_active: bool
 
     class Config:
-        from_attributes = True
+        orm_mode = True
 
 # --- ZONAL MANAGER PROFILE SCHEMAS ---
 class ZonalManagerProfileBase(BaseModel):
     full_name: str = Field(..., min_length=3)
     email: EmailStr = Field(...)
-    assigned_state: str = Field(..., min_length=2)
+    
+    # 🔥 TASK 1: Changed from assigned_state to assigned_zone
+    assigned_zone: str = Field(..., min_length=2)
     
     aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
     aadhaar_front_image: str = Field(..., min_length=5)
@@ -194,7 +202,8 @@ class ZonalManagerProfileResponse(ZonalManagerProfileBase):
 
 # --- VERIFICATION REQUEST SCHEMA ---
 class VerifyRequest(BaseModel):
-    status: str  # "VERIFIED" or "REJECTED"
+    status: str  # "APPROVED", "HOLD", or "REJECTED"
+    hold_until: Optional[datetime] = None # Accepts the expiration time
 
 # Create a new schema just for the final activation step
 class ProfileActivation(BaseModel):
@@ -202,3 +211,26 @@ class ProfileActivation(BaseModel):
     bank_account: str
     ifsc_code: str
     upi_id: str
+
+# --- ADMIN INVITE SCHEMAS ---
+class InviteZonalManagerRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="Manager's mobile number")
+    assigned_zone: str = Field(..., min_length=2, description="The macro-region they control")
+
+    # --- ZONAL MANAGER INVITE SCHEMAS ---
+class InviteCityManagerRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="City Manager's mobile number")
+    assigned_city: str = Field(..., min_length=2, description="The specific city they will control")
+
+# --- CITY MANAGER INVITE SCHEMAS ---
+class InviteMerchantRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
+
+# --- PARTNER PUBLIC REGISTRATION SCHEMA ---
+class PartnerRegisterRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="Partner's mobile number")
+    city: str = Field(..., min_length=2, description="The city they want to work in (e.g., Tenali)")
+
+class InviteMerchantRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
+    business_type: str = Field(..., description="Selected from dropdown or 'Other' input")

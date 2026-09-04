@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, Numeric, ForeignKey, DateTime
+from sqlalchemy import Column, Integer, String, Boolean, Numeric, ForeignKey, DateTime, JSON
 from sqlalchemy.sql import func
 from database import Base
 
@@ -8,9 +8,17 @@ class User(Base):
     
     id = Column(Integer, primary_key=True, index=True)
     phone = Column(String(15), unique=True, nullable=False)
-    role = Column(String(20), nullable=False) # 'MERCHANT', 'PARTNER', 'ADMIN'
-    zone = Column(String, default="TENALI", index=True)
+    role = Column(String(20), nullable=False) # 'MERCHANT', 'PARTNER', 'ADMIN', 'ZONAL_MANAGER', 'MANAGER'
+    
+    # 🌍 THE NEW HIERARCHY
+    zone = Column(String, index=True, nullable=True) # e.g., "VIJAYAWADA ZONE"
+    city = Column(String, index=True, nullable=True) # e.g., "TENALI"
+    business_type = Column(String(50), nullable=True)
+    
+    # 🕒 TIMESTAMP TRACKING
     created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
 
 # 2. Partner Profiles Table
 class PartnerProfile(Base):
@@ -33,7 +41,8 @@ class PartnerProfile(Base):
     is_student = Column(Boolean, default=False)
     college_name = Column(String(150), nullable=True)
     college_id_image = Column(String, nullable=True)
-
+    # NEW: Mobility Details
+    has_driving_license = Column(Boolean, default=False) 
     # Verification & Status
     is_verified = Column(Boolean, default=False)
     verification_status = Column(String(50), default="PENDING")
@@ -49,7 +58,8 @@ class PartnerProfile(Base):
     bank_account_no = Column(String(50), nullable=True)
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
-
+    selfie_image = Column(String(255), nullable=True)
+    skills = Column(JSON, default=[])
 
 # 3. Manager Profiles Table
 class ManagerProfile(Base):
@@ -69,11 +79,13 @@ class ManagerProfile(Base):
     # Admin Controls (Super Admin manages these)
     verification_status = Column(String(50), default="PENDING")
     is_active = Column(Boolean, default=True) 
+    hold_until = Column(DateTime, nullable=True) # Tracks when the suspension ends
     
     # Financial Details (Filled after Super Admin Verification)
-    bank_account_no = Column(String(50), nullable=True)
+    bank_account = Column(String(50), nullable=True) # <-- THE FIX
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
+    selfie_image = Column(String(255), nullable=True)
 
 
 # 4. Shifts Table
@@ -101,6 +113,10 @@ class ShiftBooking(Base):
     id = Column(Integer, primary_key=True, index=True)
     shift_id = Column(Integer, ForeignKey("shifts.id", ondelete="CASCADE"))
     partner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+
+    # 🚀 NEW: Rapido-style OTP code
+    start_otp = Column(String(4), nullable=True)
+
     check_in_time = Column(DateTime)
     check_out_time = Column(DateTime)
     payout_status = Column(String(20), default="PENDING")
@@ -121,8 +137,6 @@ class MerchantProfile(Base):
     __tablename__ = "merchant_profiles"
     
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    
-    # Owner Personal Info
     owner_name = Column(String(100), nullable=False)
     email = Column(String(255), nullable=True)
     mobile = Column(String(15), nullable=True)
@@ -133,23 +147,17 @@ class MerchantProfile(Base):
     business_type = Column(String(50), nullable=False) # e.g., RESTAURANT, CLOTHING, DAIRY
     address = Column(String(255), nullable=False)
     shop_license_image = Column(String, nullable=True)
-    
-    # Owner KYC
     aadhaar_no = Column(String(12), nullable=False)
     aadhaar_front_image = Column(String, nullable=False)
     aadhaar_back_image = Column(String, nullable=False)
-    
-    # Verification & Controls
     verification_status = Column(String(50), default="PENDING")
     is_active = Column(Boolean, default=True)
-    
-    # Financial Details
     bank_account_no = Column(String(50), nullable=True)
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
+    selfie_image = Column(String(255), nullable=True)
 
-
-# 8. Zonal Manager (State Head) Profiles
+# 8. Zonal Manager (Macro-Zone Head) Profiles
 class ZonalManagerProfile(Base):
     __tablename__ = "zone_manager_profiles"
     
@@ -157,8 +165,8 @@ class ZonalManagerProfile(Base):
     full_name = Column(String(100), nullable=False)
     email = Column(String(255), nullable=True)
     
-    # The big difference: They control a whole state!
-    assigned_state = Column(String(100), nullable=False) # e.g., "TELANGANA", "ANDHRA PRADESH"
+    # 🔥 TASK 1: Changed from assigned_state to assigned_zone
+    assigned_zone = Column(String(100), nullable=False)
     
     # KYC Details (Indian Citizenship Verification)
     aadhaar_no = Column(String(12), nullable=False)
@@ -169,9 +177,11 @@ class ZonalManagerProfile(Base):
     # Admin Controls (CEO manages these)
     verification_status = Column(String(50), default="PENDING")
     is_active = Column(Boolean, default=True) 
+    hold_until = Column(DateTime, nullable=True) # Tracks when the suspension ends
     
     # Payroll Details
     bank_account_no = Column(String(50), nullable=True)
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
-
+    selfie_image = Column(String(255), nullable=True)
+    is_verified = Column(Boolean, default=False)
