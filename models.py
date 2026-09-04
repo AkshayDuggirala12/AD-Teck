@@ -157,7 +157,7 @@ class MerchantProfile(Base):
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
 
-# 8. Zonal Manager (State Head) Profiles
+# 8. Zonal Manager (Macro-Zone Head) Profiles
 class ZonalManagerProfile(Base):
     __tablename__ = "zone_manager_profiles"
     
@@ -165,8 +165,8 @@ class ZonalManagerProfile(Base):
     full_name = Column(String(100), nullable=False)
     email = Column(String(255), nullable=True)
     
-    # The big difference: They control a whole state!
-    assigned_state = Column(String(100), nullable=False) # e.g., "TELANGANA", "ANDHRA PRADESH"
+    # 🔥 TASK 1: Changed from assigned_state to assigned_zone
+    assigned_zone = Column(String(100), nullable=False)
     
     # KYC Details (Indian Citizenship Verification)
     aadhaar_no = Column(String(12), nullable=False)

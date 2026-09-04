@@ -176,7 +176,9 @@ class ManagerProfileResponse(ManagerProfileBase):
 class ZonalManagerProfileBase(BaseModel):
     full_name: str = Field(..., min_length=3)
     email: EmailStr = Field(...)
-    assigned_state: str = Field(..., min_length=2)
+    
+    # 🔥 TASK 1: Changed from assigned_state to assigned_zone
+    assigned_zone: str = Field(..., min_length=2)
     
     aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
     aadhaar_front_image: str = Field(..., min_length=5)

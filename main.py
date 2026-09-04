@@ -62,6 +62,175 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 
+# ==========================================
+# STRICT GEOGRAPHIC HIERARCHY MAP
+# ==========================================
+ZONE_MAPPING = {
+    # 1. Andhra Pradesh
+    "North Andhra": ["Srikakulam", "Vizianagaram", "Visakhapatnam"],
+    "Coastal Andhra": ["Kakinada", "Rajahmundry", "Eluru", "Guntur", "Vijayawada", "Nellore", "Tenali"],
+    "Rayalaseema": ["Kurnool", "Kadapa", "Anantapur", "Chittoor", "Tirupati"],
+
+    # 2. Arunachal Pradesh
+    "West Division": ["Tawang", "West Kameng", "Papum Pare (Itanagar)", "Lower Subansiri"],
+    "Central Division": ["West Siang", "East Siang", "Upper Siang", "Lower Siang"],
+    "East Division": ["Lohit", "Anjaw", "Tirap", "Changlang", "Longding"],
+
+    # 3. Assam
+    "Lower Assam": ["Guwahati (Kamrup)", "Barpeta", "Bongaigaon", "Dhubri"],
+    "North Assam": ["Tezpur (Sonitpur)", "Darrang", "Udalguri"],
+    "Central Assam": ["Nagaon", "Morigaon", "Karbi Anglong"],
+    "Upper Assam": ["Jorhat", "Dibrugarh", "Tinsukia", "Sivasagar"],
+    "Barak Valley": ["Silchar (Cachar)", "Karimganj", "Hailakandi"],
+
+    # 4. Bihar
+    "Mithila": ["Darbhanga", "Madhubani", "Samastipur", "Muzaffarpur", "Sitamarhi"],
+    "Seemanchal": ["Purnia", "Kishanganj", "Katihar", "Araria"],
+    "Anga": ["Munger", "Bhagalpur", "Banka", "Lakhisarai", "Jamui"],
+    "Magadh": ["Patna", "Gaya", "Nalanda", "Nawada", "Jehanabad"],
+    "Bhojpur": ["Ara (Bhojpur)", "Buxar", "Sasaram (Rohtas)", "Kaimur"],
+
+    # 5. Chhattisgarh
+    "Raipur Plains": ["Raipur", "Durg", "Bhilai", "Rajnandgaon", "Bemetara", "Balod"],
+    "Bastar": ["Jagdalpur", "Bijapur", "Sukma", "Dantewada", "Narayanpur", "Kondagaon"],
+    "Surguja": ["Ambikapur", "Koriya", "Jashpur", "Balrampur", "Korba"],
+
+    # 6. Goa
+    "North Goa": ["Panaji", "Mapusa (Bardez)", "Bicholim", "Pernem"],
+    "South Goa": ["Margao (Salcete)", "Ponda", "Quepem", "Canacona", "Sanguem"],
+
+    # 7. Gujarat
+    "North Gujarat": ["Mehsana", "Patan", "Banaskantha", "Sabarkantha", "Gandhinagar"],
+    "Central Gujarat": ["Ahmedabad", "Vadodara", "Anand", "Kheda", "Panchmahal"],
+    "South Gujarat": ["Surat", "Navsari", "Valsad", "Bharuch", "Tapi", "Dang"],
+    "Saurashtra": ["Rajkot", "Jamnagar", "Junagadh", "Bhavnagar", "Porbandar", "Amreli"],
+    "Kutch": ["Bhuj", "Gandhidham", "Mandvi"],
+
+    # 8. Haryana
+    "South Haryana": ["Gurugram", "Faridabad", "Rewari", "Mahendragarh", "Palwal"],
+    "Central Haryana": ["Rohtak", "Jhajjar", "Sonipat", "Panipat", "Jind"],
+    "North Haryana": ["Ambala", "Kurukshetra", "Kaithal", "Panchkula", "Yamunanagar"],
+    "West Haryana": ["Hisar", "Bhiwani", "Sirsa", "Fatehabad", "Charkhi Dadri"],
+
+    # 9. Himachal Pradesh
+    "Lower HP": ["Kangra", "Una", "Hamirpur", "Bilaspur", "Solan"],
+    "Central HP": ["Shimla", "Mandi", "Sirmaur", "Chamba"],
+    "Tribal Belt": ["Kinnaur", "Lahaul & Spiti", "Kullu"],
+
+    # 10. Jharkhand
+    "North Chotanagpur": ["Hazaribagh", "Ramgarh", "Bokaro", "Dhanbad", "Giridih", "Koderma"],
+    "South Chotanagpur": ["Ranchi", "Khunti", "Gumla", "Simdega", "Lohardaga"],
+    "Kolhan": ["Jamshedpur (East Singhbhum)", "West Singhbhum", "Saraikela-Kharsawan"],
+    "Santhal Pargana": ["Dumka", "Deoghar", "Godda", "Sahibganj", "Pakur", "Jamtara"],
+
+    # 11. Karnataka
+    "Coastal Karnataka": ["Mangalore (Dakshina Kannada)", "Udupi", "Uttara Kannada"],
+    "Malnad": ["Shimoga", "Chikmagalur", "Kodagu", "Hassan"],
+    "Old Mysore": ["Mysore", "Mandya", "Chamarajanagar"],
+    "Bengaluru/Central": ["Bengaluru Urban", "Ramanagara", "Tumkur", "Kolar", "Chikkaballapur"],
+    "North Karnataka": ["Hubli-Dharwad", "Belgaum", "Bijapur", "Gulbarga", "Bellary", "Raichur"],
+
+    # 12. Kerala
+    "Malabar": ["Kasaragod", "Kannur", "Kozhikode", "Wayanad", "Malappuram"],
+    "Central Kerala": ["Thrissur", "Palakkad", "Ernakulam", "Idukki"],
+    "Travancore": ["Kottayam", "Alappuzha", "Pathanamthitta", "Kollam", "Thiruvananthapuram"],
+
+    # 13. Madhya Pradesh
+    "Malwa MP": ["Indore", "Ujjain", "Dewas", "Ratlam", "Bhopal"],
+    "Nimar": ["Khandwa", "Khargone", "Burhanpur"],
+    "Bundelkhand MP": ["Sagar", "Chhatarpur", "Tikamgarh", "Damoh", "Panna"],
+    "Mahakoshal": ["Jabalpur", "Narsinghpur", "Seoni", "Mandla", "Balaghat"],
+    "Baghelkhand": ["Rewa", "Satna", "Sidhi", "Singrauli", "Shahdol"],
+
+    # 14. Maharashtra
+    "Vidarbha": ["Nagpur", "Amravati", "Akola", "Yavatmal", "Chandrapur"],
+    "Marathwada": ["Chhatrapati Sambhajinagar (Aurangabad)", "Nanded", "Latur", "Beed", "Parbhani"],
+    "Khandesh": ["Jalgaon", "Dhule", "Nandurbar"],
+    "Western Maharashtra": ["Pune", "Satara", "Sangli", "Kolhapur", "Solapur"],
+    "Konkan": ["Mumbai", "Thane", "Raigad", "Ratnagiri", "Sindhudurg"],
+
+    # 15. Manipur
+    "Imphal Valley": ["Imphal East", "Imphal West", "Thoubal", "Bishnupur", "Kakching"],
+    "North Hills Manipur": ["Senapati", "Tamenglong", "Kangpokpi", "Ukhrul"],
+    "South Hills Manipur": ["Churachandpur", "Chandel", "Noney", "Pherzawl", "Tengnoupal"],
+
+    # 16. Meghalaya
+    "Khasi Hills": ["Shillong (East Khasi Hills)", "West Khasi Hills", "Ri-Bhoi"],
+    "Jaintia Hills": ["Jowai (West Jaintia Hills)", "East Jaintia Hills"],
+    "Garo Hills": ["Tura (West Garo Hills)", "East Garo Hills", "South Garo Hills", "North Garo Hills"],
+
+    # 17. Mizoram
+    "North Mizoram": ["Aizawl", "Kolasib", "Mamit"],
+    "Central Mizoram": ["Serchhip", "Champhai", "Khawzawl"],
+    "South Mizoram": ["Lunglei", "Lawngtlai", "Saiha"],
+
+    # 18. Nagaland
+    "North Nagaland": ["Mokokchung", "Wokha", "Zunheboto", "Longleng"],
+    "Central Nagaland": ["Kohima", "Dimapur", "Peren"],
+    "East Nagaland": ["Tuensang", "Mon", "Kiphire", "Noklak"],
+
+    # 19. Odisha
+    "Coastal Odisha": ["Bhubaneswar (Khordha)", "Cuttack", "Puri", "Jagatsinghpur", "Kendrapara"],
+    "North Odisha": ["Balasore", "Bhadrak", "Mayurbhanj", "Keonjhar"],
+    "Central Odisha": ["Dhenkanal", "Angul", "Nayagarh"],
+    "Western Odisha": ["Sambalpur", "Bargarh", "Bolangir", "Sundargarh"],
+    "Southern Odisha": ["Koraput", "Malkangiri", "Nabarangpur", "Rayagada", "Kalahandi"],
+
+    # 20. Punjab
+    "Majha": ["Amritsar", "Gurdaspur", "Tarn Taran", "Pathankot"],
+    "Malwa Punjab": ["Ludhiana", "Patiala", "Bathinda", "Ferozepur", "Sangrur", "Moga"],
+    "Doaba": ["Jalandhar", "Hoshiarpur", "Kapurthala", "Nawanshahr"],
+
+    # 21. Rajasthan
+    "Marwar": ["Jodhpur", "Barmer", "Jaisalmer", "Pali"],
+    "Mewar": ["Udaipur", "Chittorgarh", "Rajsamand", "Bhilwara"],
+    "Shekhawati": ["Sikar", "Jhunjhunu", "Churu"],
+    "Dhundhar": ["Jaipur", "Ajmer", "Tonk", "Dausa"],
+    "Hadoti": ["Kota", "Bundi", "Baran", "Jhalawar"],
+
+    # 22. Sikkim
+    "East Sikkim": ["Gangtok"],
+    "West Sikkim": ["Gyalshing"],
+    "North Sikkim": ["Mangan"],
+    "South Sikkim": ["Namchi"],
+
+    # 23. Tamil Nadu
+    "Chennai Metro": ["Chennai", "Tiruvallur", "Kanchipuram", "Vellore", "Tiruvannamalai"],
+    "Kongu Nadu": ["Coimbatore", "Erode", "Salem", "Tiruppur", "Namakkal"],
+    "Southern TN": ["Madurai", "Tirunelveli", "Thoothukudi", "Virudhunagar", "Tenkasi"],
+    "Cauvery Delta": ["Thanjavur", "Tiruchirappalli", "Nagapattinam", "Thiruvarur", "Karur"],
+    "Nilgiris": ["The Nilgiris", "Dindigul", "Theni"],
+
+    # 24. Telangana
+    "Central Telangana": ["Hyderabad", "Medchal", "Rangareddy", "Medak"],
+    "North Telangana": ["Nizamabad", "Karimnagar", "Adilabad"],
+    "South Telangana": ["Mahabubnagar", "Nagarkurnool", "Wanaparthy"],
+    "East Telangana": ["Warangal", "Khammam", "Bhadradri Kothagudem"],
+
+    # 25. Tripura
+    "West Tripura": ["Agartala", "Sepahijala", "Khowai"],
+    "South Tripura": ["Udaipur", "Gomati"],
+    "North Tripura": ["Dharmanagar", "Unakoti", "Kailashahar"],
+
+    # 26. Uttar Pradesh
+    "Western UP": ["Meerut", "Ghaziabad", "Noida (Gautam Buddh Nagar)", "Agra", "Aligarh"],
+    "Rohilkhand": ["Bareilly", "Moradabad", "Rampur", "Pilibhit", "Shahjahanpur"],
+    "Central UP": ["Lucknow", "Kanpur", "Unnao", "Sitapur", "Barabanki"],
+    "Purvanchal": ["Varanasi", "Gorakhpur", "Azamgarh", "Ballia", "Jaunpur"],
+    "Bundelkhand UP": ["Jhansi", "Lalitpur", "Chitrakoot", "Banda", "Hamirpur"],
+
+    # 27. Uttarakhand
+    "Garhwal": ["Chamoli", "Dehradun", "Haridwar", "Pauri Garhwal", "Rudraprayag", "Tehri Garhwal", "Uttarkashi"],
+    "Kumaon": ["Nainital (Haldwani)", "Almora", "Udham Singh Nagar", "Pithoragarh", "Bageshwar", "Champawat"],
+
+    # 28. West Bengal
+    "North Bengal": ["Darjeeling", "Siliguri", "Jalpaiguri", "Cooch Behar", "Alipurduar"],
+    "Malda-Murshidabad": ["Malda", "Murshidabad", "Uttar Dinajpur", "Dakshin Dinajpur"],
+    "Kolkata Metro": ["Kolkata", "Howrah", "North 24 Parganas", "South 24 Parganas"],
+    "Rarh Region": ["Bankura", "Purulia", "Bardhaman", "Birbhum"],
+    "Coastal South Bengal": ["Medinipur (Purba/Paschim)", "Jhargram"],
+}
+
 # WebSocket Endpoint (App ee link ki connect avthundi)
 @app.websocket("/ws/notifications/{partner_id}")
 async def websocket_endpoint(websocket: WebSocket, partner_id: int):
@@ -1135,6 +1304,33 @@ def get_zonal_manager_profile(
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found.")
     return profile
+
+@app.get("/zonal-manager/my-cities")
+def get_zonal_manager_cities(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # 1. Gatekeeper: Only Zonal Managers
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    zm_id = int(current_user.get("sub"))
+    
+    # 2. Fetch their profile to see which macro-zone they control
+    profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zm_id).first()
+    
+    if not profile or not profile.assigned_zone:
+        raise HTTPException(status_code=404, detail="Profile or Zone assignment not found.")
+        
+    # 3. Pull ONLY the micro-cities that belong to their specific zone
+    zone_name = profile.assigned_zone
+    allowed_cities = ZONE_MAPPING.get(zone_name, [])
+    
+    # 4. If they have a valid zone but we haven't mapped the cities yet, return an empty array
+    return {
+        "zone": zone_name,
+        "cities": allowed_cities
+    }
 
 @app.get("/zonal-manager/pending-managers", response_model=List[schemas.ManagerProfileResponse])
 def get_pending_city_managers(
