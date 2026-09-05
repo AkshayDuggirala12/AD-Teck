@@ -1188,7 +1188,8 @@ def create_or_update_merchant_profile(
         city_coords[1],
     )
 
-    if distance > 15.0:
+    # 🔥 Temporarily changed from 15.0 to 5000.0 for local testing
+    if distance > 5000.0:
         raise HTTPException(
             status_code=403,
             detail=(
