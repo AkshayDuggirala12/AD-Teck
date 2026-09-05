@@ -142,6 +142,10 @@ class MerchantProfile(Base):
     mobile = Column(String(15), nullable=True)
     city = Column(String(100), nullable=False)
     
+    # 🔥 TASK 2: Add GPS tracking for the shop
+    lat = Column(Numeric(10, 8), nullable=True)
+    lng = Column(Numeric(11, 8), nullable=True)
+    
     # Business Info
     business_name = Column(String(150), nullable=False)
     business_type = Column(String(50), nullable=False) # e.g., RESTAURANT, CLOTHING, DAIRY

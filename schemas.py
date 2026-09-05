@@ -13,6 +13,7 @@ class UserResponse(BaseModel):
     id: int
     phone: str
     role: str
+    zone: Optional[str] = None
     city: Optional[str] = None 
     business_type: Optional[str] = None 
     created_at: datetime
@@ -94,6 +95,11 @@ class PartnerProfileBase(BaseModel):
 class PartnerProfileCreate(PartnerProfileBase):
     pass
 
+class PartnerStatusUpdate(BaseModel):
+    is_online: bool
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+
 class PartnerProfileResponse(PartnerProfileBase):
     user_id: int
     is_verified: bool
@@ -110,6 +116,10 @@ class MerchantProfileBase(BaseModel):
     email: Optional[EmailStr] = None
     mobile: str = Field(..., min_length=10, max_length=15)
     city: str = Field(..., min_length=2)
+    
+    # 🔥 TASK 2: Require live GPS coordinates from the phone
+    lat: float = Field(..., description="Live GPS Latitude")
+    lng: float = Field(..., description="Live GPS Longitude")
     
     # Business Info
     business_name: str = Field(..., min_length=2)
