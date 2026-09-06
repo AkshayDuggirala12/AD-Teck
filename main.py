@@ -31,7 +31,12 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:3000",  # Next.js frontend
         "http://localhost:8081",  # Expo Web
+        "http://localhost:8082",  # Admin Expo Web
         "http://127.0.0.1:8081",  # Expo Web via loopback IP
+        "http://127.0.0.1:8082",  # zonal admin (Metro Bundler)
+        "http://localhost:8083",  # manager (Metro Bundler)
+        "http://localhost:8084",  # merchant (Metro Bundler)
+        "http://localhost:8085",  # Partner App (Metro Bundler)
     ],
     allow_credentials=True,
     allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
