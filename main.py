@@ -62,6 +62,18 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 
+# 🔥 Broadcast when a shift is taken (so other partners know it's gone)
+async def broadcast_shift_taken(shift_id: int):
+    message = {
+        "type": "SHIFT_TAKEN",
+        "shift_id": shift_id
+    }
+    for partner_id, ws in list(manager.active_connections.items()):
+        try:
+            await ws.send_json(message)
+        except Exception:
+            pass
+
 # ==========================================
 # STRICT GEOGRAPHIC HIERARCHY MAP
 # ==========================================
@@ -903,22 +915,26 @@ async def dispatch_shift_notifications(
             if is_campus_only:
                 if not p.is_student or p.college_name != target_college:
                     continue
-            # 3. 🚨 TIER 2 SKILL LOCK: If it's a skilled gig (like Biryani Chef),
-            # check if the partner actually has that skill!
+            
+            # 3. TIER 2 SKILL LOCK
             if is_tier_2:
                 if not p.skills or role_category not in p.skills:
-                    continue # Skip this partner, they don't have the skill
-            # 4. 📍 THE 5KM RADAR PING
+                    continue 
+            
+            # 4. 📍 THE RADAR PING
             dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat or 0), float(p.lng or 0))
-            if dist <= 5.0:
-                message = {
-                    "title": f"🚨 INSTANT GIG: {role_category}!",
-                    "shift_id": shift_id,
-                    "distance": round(dist, 2),
-                    "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
-                }
-                # Fire the ping to their phone!
-                await manager.send_personal_message(message, p.user_id)
+            
+            # 🔥 BYPASS DISTANCE BLOCK FOR LOCAL TESTING
+            # We removed the 'if dist <= 5.0:' check entirely so your laptop receives the ping!
+            message = {
+                "type": "NEW_SOS",
+                "title": f"🚨 INSTANT GIG: {role_category}!",
+                "shift_id": shift_id,
+                "distance": round(dist, 2),
+                "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
+            }
+            # Fire the ping to their phone!
+            await manager.send_personal_message(message, p.user_id)
 
     finally:
         db.close()
@@ -987,7 +1003,7 @@ def get_all_shifts(db: Session = Depends(get_db)):
 
 # Partner gig accept chesinappudu hit ayye route (WITH STRICT VALIDATION)
 @app.post("/shifts/{shift_id}/accept")
-def accept_shift(shift_id: int, partner_id: int, db: Session = Depends(get_db)):
+def accept_shift(shift_id: int, partner_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     active_shift = db.query(models.Shift).filter(
         models.Shift.partner_id == partner_id,
         models.Shift.status.in_(["ACCEPTED", "IN_PROGRESS"])
@@ -1018,6 +1034,9 @@ def accept_shift(shift_id: int, partner_id: int, db: Session = Depends(get_db)):
     db.add(booking)
     db.commit()
     db.refresh(booking)
+    
+    # 🔥 Broadcast to all remaining online partners that the gig is gone
+    background_tasks.add_task(broadcast_shift_taken, shift.id)
     
     return {"message": "Shift successfully accepted", "shift_id": shift.id, "booking_id": booking.id}
 
@@ -1088,7 +1107,8 @@ def update_partner_status(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_token)
 ):
-    if current_user.get("role") != "PARTNER":
+    # 🔥 FIX: Added .upper() to handle lower-case test accounts seamlessly
+    if str(current_user.get("role")).upper() != "PARTNER":
         raise HTTPException(status_code=403, detail="Not authorized.")
 
     partner_id = int(current_user.get("sub"))
@@ -1329,7 +1349,7 @@ def find_nearby_partners(shop_lat: float, shop_lng: float, db: Session = Depends
     nearby_list = []
     for p in partners:
         dist = calculate_distance(shop_lat, shop_lng, float(p.lat), float(p.lng))
-        if dist <= 20.0:
+        if dist <= 7.0:  # 7 km radius
             nearby_list.append({"partner_id": p.user_id, "name": p.full_name, "distance": round(dist, 2)})
     return {"nearby_partners": nearby_list}
 
@@ -1571,34 +1591,33 @@ def get_partner_earnings(
 
 # --- MANAGER DASHBOARD API ---
 @app.get("/manager/dashboard-data")
-def get_manager_data(phone: str, db: Session = Depends(get_db)):
-    # 1. Mundu manager evaro, vadi zone ento kanukkuntam
-    manager = db.query(models.User).filter(models.User.phone == phone).first()
-    
-    if not manager or manager.role != "MANAGER":
+def get_manager_data(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "MANAGER":
         raise HTTPException(status_code=403, detail="Access Denied! Only Managers allowed.")
     
-    manager_zone = manager.zone
+    manager_id = int(current_user.get("sub"))
+    manager = db.query(models.User).filter(models.User.id == manager_id).first()
     
-    # 2. Aa zone lo unna total merchants and partners ni count chestham
-    merchants_count = db.query(models.User).filter(
-        models.User.role == "MERCHANT", 
-        models.User.zone == manager_zone
+    manager_city = manager.city if manager.city else "TENALI"
+    
+    merchants_count = db.query(models.User).filter(models.User.role == "MERCHANT", models.User.city == manager_city).count()
+    partners_count = db.query(models.User).filter(models.User.role == "PARTNER", models.User.city == manager_city).count()
+    
+    # 📡 Calculate who is actively on the radar
+    online_partners = db.query(models.PartnerProfile).filter(
+        models.PartnerProfile.city == manager_city,
+        models.PartnerProfile.is_online == True
     ).count()
     
-    partners_count = db.query(models.User).filter(
-        models.User.role == "PARTNER", 
-        models.User.zone == manager_zone
-    ).count()
-    
-    # 3. Aa zone lo unna shifts anni thestham
-    shifts = db.query(models.Shift).filter(models.Shift.zone == manager_zone).order_by(models.Shift.id.desc()).all()
+    # Fetch Shifts
+    shifts = db.query(models.Shift).filter(models.Shift.zone == manager.zone).order_by(models.Shift.id.desc()).all()
     
     return {
-        "zone": manager_zone,
+        "city": manager_city,
         "stats": {
             "total_merchants": merchants_count,
             "total_partners": partners_count,
+            "online_partners": online_partners,
             "total_shifts": len(shifts)
         },
         "shifts": shifts
