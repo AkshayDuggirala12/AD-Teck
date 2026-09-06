@@ -28,7 +28,11 @@ app = FastAPI(title="Tenali Gig Platform API")
 # --- CORS Configuration ---
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],  # Frontend URL
+    allow_origins=[
+        "http://localhost:3000",  # Next.js frontend
+        "http://localhost:8081",  # Expo Web
+        "http://127.0.0.1:8081",  # Expo Web via loopback IP
+    ],
     allow_credentials=True,
     allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
     allow_headers=["*"],  # Allow all headers
@@ -760,6 +764,10 @@ CITY_COORDINATES = {
     "DEFAULT": (16.2375, 80.6475),
 }
 
+@app.get("/zones")
+def get_zones():
+    return {"zones": list(ZONE_MAPPING.keys())}
+
 # WebSocket Endpoint (App ee link ki connect avthundi)
 @app.websocket("/ws/notifications/{partner_id}")
 async def websocket_endpoint(websocket: WebSocket, partner_id: int):
@@ -923,18 +931,18 @@ async def dispatch_shift_notifications(
             
             # 4. 📍 THE RADAR PING
             dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat or 0), float(p.lng or 0))
-            
-            # 🔥 BYPASS DISTANCE BLOCK FOR LOCAL TESTING
-            # We removed the 'if dist <= 5.0:' check entirely so your laptop receives the ping!
-            message = {
-                "type": "NEW_SOS",
-                "title": f"🚨 INSTANT GIG: {role_category}!",
-                "shift_id": shift_id,
-                "distance": round(dist, 2),
-                "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
-            }
-            # Fire the ping to their phone!
-            await manager.send_personal_message(message, p.user_id)
+
+            # 🔥 FIX: The 7km geofence is back! No more global broadcasting.
+            if dist <= 7.0:
+                message = {
+                    "type": "NEW_SOS",
+                    "title": f"🚨 INSTANT GIG: {role_category}!",
+                    "shift_id": shift_id,
+                    "distance": round(dist, 2),
+                    "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
+                }
+                # Fire the ping to their phone!
+                await manager.send_personal_message(message, p.user_id)
 
     finally:
         db.close()
@@ -965,9 +973,13 @@ def create_shift(
     db.commit()
     db.refresh(db_shift)
 
-    # Ivi kotha coordinates (Partner vi, merchant vi same isthunnam)
-    merchant_lat = 16.4419
-    merchant_lng = 80.6225
+    # Pull the merchant's actual live GPS from their profile.
+    merchant_profile = db.query(models.MerchantProfile).filter(
+        models.MerchantProfile.user_id == shift.merchant_id
+    ).first()
+
+    merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
+    merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
 
     # 🚀 TIER 1 VS TIER 2 DETECTOR
     TIER_1_ROLES = [
@@ -994,11 +1006,38 @@ def create_shift(
 
     return db_shift
 
-# Get all shifts
+# Get all shifts (LOCKED TO PARTNER'S CITY)
 @app.get("/shifts/")
-def get_all_shifts(db: Session = Depends(get_db)):
-    # Latest post chesina shift first ravadaniki descending order lo thesthundi
-    shifts = db.query(models.Shift).order_by(models.Shift.id.desc()).all()
+def get_all_shifts(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    user_id = int(current_user.get("sub"))
+
+    # 1. Find the exact city of the Partner looking at the Job Board
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user or not user.city:
+        return []
+
+    partner_city = user.city
+
+    # 2. Find all local Merchants registered in that exact same city
+    local_merchants = db.query(models.User.id).filter(
+        models.User.role == "MERCHANT",
+        models.User.city == partner_city
+    ).all()
+    local_merchant_ids = [merchant[0] for merchant in local_merchants]
+
+    # If there are no merchants in this city yet, return an empty job board
+    if not local_merchant_ids:
+        return []
+
+    # 3. Fetch only open shifts posted by those local merchants
+    shifts = db.query(models.Shift).filter(
+        models.Shift.merchant_id.in_(local_merchant_ids),
+        models.Shift.status == "OPEN"
+    ).order_by(models.Shift.id.desc()).all()
+
     return shifts
 
 # Partner gig accept chesinappudu hit ayye route (WITH STRICT VALIDATION)
