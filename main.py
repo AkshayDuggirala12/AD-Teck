@@ -1948,20 +1948,23 @@ def verify_zonal_manager(
     db.commit()
     return {"message": f"Zonal Manager {manager_id} has been successfully updated to {request.status}."}
 
-# --- ADMIN ROUTE: SEARCH ZONAL MANAGER BY ZONE ---
+# --- ADMIN ROUTE: SEARCH ZONAL MANAGER BY ZONE OR PHONE ---
 @app.get("/admin/search-zone")
 def search_zone_manager(
     query: str,
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Gatekeeper: Only Super Admin
-    if current_user.get("role") != "ADMIN":
+    # Standardize casing to prevent 403 drops
+    if str(current_user.get("role")).upper() != "ADMIN":
         raise HTTPException(status_code=403, detail="Super Admin access required.")
         
     zonal_managers = db.query(models.User).filter(
         models.User.role == "ZONAL_MANAGER",
-        models.User.zone.ilike(f"%{query}%")
+        or_(
+            models.User.zone.ilike(f"%{query}%"),
+            models.User.phone.ilike(f"%{query}%")
+        )
     ).all()
     
     if not zonal_managers:
@@ -2132,6 +2135,8 @@ def search_city_managers_for_zonal(
         
     zonal_manager_id = int(current_user.get("sub"))
     zm_user = db.query(models.User).filter(models.User.id == zonal_manager_id).first()
+    if not zm_user or not zm_user.zone:
+        raise HTTPException(status_code=400, detail="Zonal Manager record or assigned zone missing.")
 
     # Search City Managers, but lock it so they can ONLY see their own Zone
     city_managers = db.query(models.User).filter(
