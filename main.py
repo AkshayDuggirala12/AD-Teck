@@ -4,19 +4,27 @@ import shutil
 import random
 from typing import Dict, List
 import asyncio
-from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 import models, schemas
 from database import SessionLocal, engine
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import auth
 import jwt
-from sqlalchemy import func
+from sqlalchemy import func, or_
+from twilio.rest import Client
 
 # Configuration / Setting for platform fee (0% for launch)
-PLATFORM_COMMISSION_RATE = 0.00  # Change to 0.01 later for 1%
+PLATFORM_COMMISSION_RATE = 0.01  # Change to 0.01 later for 1%
+
+# --- CLOUD TELEPHONY (TWILIO) CONFIGURATION ---
+TWILIO_ACCOUNT_SID = "your_twilio_account_sid"
+TWILIO_AUTH_TOKEN = "your_twilio_auth_token"
+TWILIO_PHONE_NUMBER = "+1234567890"  # Your Twilio Virtual Number
+NGROK_BASE_URL = "https://your-ngrok-url.ngrok-free.app" # The public URL Twilio will use to hit your webhook
 
 # Idi Swagger UI ki login ekkada undo chepthundi
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
@@ -46,6 +54,9 @@ app.add_middleware(
 
 # Uploads save cheyadaniki oka folder create chestunnam
 os.makedirs("static/uploads", exist_ok=True)
+
+# --- Mount static directory so uploaded images (selfies, IDs, etc.) are servable ---
+app.mount("/static", StaticFiles(directory="static"), name="static")
 
 # Active partner connections track cheyadaniki manager
 class ConnectionManager:
@@ -773,6 +784,18 @@ CITY_COORDINATES = {
 def get_zones():
     return {"zones": list(ZONE_MAPPING.keys())}
 
+# 🚀 ADD THIS NEW ENDPOINT
+@app.get("/cities")
+def get_all_cities():
+    all_cities = []
+    # Extract all cities from the ZONE_MAPPING dictionary
+    for city_list in ZONE_MAPPING.values():
+        all_cities.extend(city_list)
+    
+    # Remove duplicates and sort alphabetically for the frontend dropdown
+    sorted_cities = sorted(list(set(all_cities)))
+    return {"cities": sorted_cities}
+
 # WebSocket Endpoint (App ee link ki connect avthundi)
 @app.websocket("/ws/notifications/{partner_id}")
 async def websocket_endpoint(websocket: WebSocket, partner_id: int):
@@ -880,6 +903,61 @@ def register_partner(request: schemas.PartnerRegisterRequest, db: Session = Depe
         "user_id": new_user.id
     }
 
+# --- PARTNER OTP AUTHENTICATION ---
+# Temporary dictionary to store OTPs during development (Use Redis for production)
+mock_otp_store = {}
+
+@app.post("/partner/send-otp")
+def send_partner_otp(request: schemas.OTPRequest, db: Session = Depends(get_db)):
+    # 1. Check if user exists
+    user = db.query(models.User).filter(models.User.phone == request.phone, models.User.role == "PARTNER").first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Partner account not found. Please register first.")
+    
+    # 2. Generate a 4-digit OTP
+    otp_code = str(random.randint(1000, 9999))
+    
+    # 3. Store it temporarily (In production, use Redis with an expiration time)
+    mock_otp_store[request.phone] = otp_code
+    
+    # 4. Trigger WhatsApp API Here
+    print(f"📲 WHATSAPP MESSAGE SENT TO {request.phone}: 'Your Tenali Gig Partner OTP is {otp_code}'")
+    
+    return {"message": "OTP sent successfully via WhatsApp"}
+
+@app.post("/partner/verify-otp", response_model=schemas.Token)
+def verify_partner_otp(request: schemas.OTPVerify, db: Session = Depends(get_db)):
+    # 1. Verify the OTP matches
+    stored_otp = mock_otp_store.get(request.phone)
+    if not stored_otp or stored_otp != request.otp:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+        
+    # 2. Fetch the user
+    user = db.query(models.User).filter(models.User.phone == request.phone, models.User.role == "PARTNER").first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Partner account not found.")
+
+    # 3. Check training/activation status
+    training_status = False
+    partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user.id).first()
+    
+    if partner:
+        if partner.verification_status == "REJECTED":
+            raise HTTPException(status_code=403, detail="ACCOUNT_TERMINATED")
+        if partner.verification_status == "HOLD":
+            raise HTTPException(status_code=403, detail="ACCOUNT_ON_HOLD")
+        training_status = partner.is_training_completed
+
+    # 4. Generate the JWT Access Token
+    access_token = auth.create_access_token(
+        data={"sub": str(user.id), "role": user.role, "training_completed": training_status}
+    )
+    
+    # Clear the OTP after successful login
+    del mock_otp_store[request.phone]
+    
+    return {"access_token": access_token, "token_type": "bearer"}
+
 # Create User API Endpoint
 @app.post("/users/", response_model=schemas.UserResponse)
 def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
@@ -922,7 +1000,10 @@ async def dispatch_shift_notifications(
     db = SessionLocal()
     try:
         # 1. Scan for ALL online partners in the city
-        partners = db.query(models.PartnerProfile).filter(models.PartnerProfile.is_online == True).all()
+        partners = db.query(models.PartnerProfile).filter(
+            models.PartnerProfile.is_online == True,
+            models.PartnerProfile.wallet_balance >= -100.00 # 🛑 NEGATIVE BALANCE BLOCKER
+        ).all()
         for p in partners:
             # 2. Campus Logic: If it's a student gig, block non-students
             if is_campus_only:
@@ -959,6 +1040,18 @@ def create_shift(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
+    # --- 🛑 20-MINUTE GEOFENCE TRAVEL TIME RULE ---
+    # Ensure the start time is at least 20 minutes in the future
+    now = datetime.utcnow()
+    time_diff = shift.start_time.replace(tzinfo=None) - now
+
+    if time_diff < timedelta(minutes=20):
+        raise HTTPException(
+            status_code=400,
+            detail="Too soon! Please schedule the job at least 20 minutes from now to give the Partner time to travel to your location."
+        )
+    # ---------------------------------------------
+
     # Merchant eh zone vadu ani theluskoni, aa shift ki same zone istham
     merchant = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
     merchant_zone = merchant.zone if merchant else "TENALI"
@@ -1023,6 +1116,15 @@ def get_all_shifts(
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user or not user.city:
         return []
+
+    # 🛑 NEGATIVE BALANCE BLOCKER
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
+    if partner_profile and float(partner_profile.wallet_balance) < -100.00:
+        # If they are blocked, return a special error code so the frontend can show the "Recharge" screen
+        raise HTTPException(
+            status_code=402, # 402 Payment Required
+            detail="Low Balance! Please recharge your wallet to view and accept jobs."
+        )
 
     partner_city = user.city
 
@@ -1529,58 +1631,132 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
     return result
 
 
-# 1. Check-In API Endpoint
+# 1. 🔒 SECURE Check-In API Endpoint (MERCHANT ONLY)
 @app.post("/bookings/{booking_id}/check-in")
-def check_in_shift(booking_id: int, otp: str, db: Session = Depends(get_db)):
-    # Booking unna ledha check cheyadam
+def check_in_shift(
+    booking_id: int, 
+    otp: str, 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token) # <-- SECURITY GATE
+):
+    # Enforce Merchant-only access
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only Merchants can check-in partners.")
+
+    merchant_id = int(current_user.get("sub"))
+    
     booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
+
+    # Ensure this Merchant actually owns this shift
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if shift.merchant_id != merchant_id:
+        raise HTTPException(status_code=403, detail="You do not own this shift.")
         
     if booking.check_in_time:
         raise HTTPException(status_code=400, detail="Already checked in!")
 
     # 🔒 THE SECURE HANDSHAKE
     if booking.start_otp != otp:
-        raise HTTPException(status_code=400, detail="Invalid OTP! Please ask the partner for the correct 4-digit code.")
+        raise HTTPException(status_code=400, detail="Invalid OTP! Please check the 4-digit code on the Partner's screen.")
 
-    booking.check_in_time = datetime.utcnow()
+    # Mark the actual check-in time
+    actual_check_in = datetime.utcnow()
+    booking.check_in_time = actual_check_in
+    shift.status = "IN_PROGRESS"
 
-    # Change the main shift status to "IN PROGRESS" so the Merchant dashboard updates
-    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
-    if shift:
-        shift.status = "IN_PROGRESS"
+    # --- 🛑 AUTO-PENALTY LATE DEDUCTION CALCULATION ---
+    # We compare when they ACTUALLY checked in vs when they were SCHEDULED to start
+    scheduled_start = shift.start_time.replace(tzinfo=None)
+
+    if actual_check_in > scheduled_start:
+        late_duration = actual_check_in - scheduled_start
+        late_minutes = int(late_duration.total_seconds() / 60)
+
+        # Give a 5-minute grace period for traffic/parking
+        if late_minutes > 5:
+            # Figure out exactly how much they earn per minute
+            scheduled_duration_minutes = int((shift.end_time.replace(tzinfo=None) - scheduled_start).total_seconds() / 60)
+
+            if scheduled_duration_minutes > 0:
+                per_minute_rate = float(shift.pay_rate) / scheduled_duration_minutes
+
+                # Calculate the exact penalty for the time they missed
+                penalty = late_minutes * per_minute_rate
+
+                # Slash the pay rate securely in the database (never goes below 0)
+                new_pay = max(float(shift.pay_rate) - penalty, 0.0)
+                shift.pay_rate = new_pay
+                print(f"⚠️ PENALTY APPLIED: Partner was {late_minutes} mins late. Pay slashed by ₹{round(penalty, 2)}.")
+    # ----------------------------------------------------
 
     db.commit()
     db.refresh(booking)
     return {"message": "OTP Verified! Shift started successfully.", "check_in_time": booking.check_in_time}
 
-# 2. Check-Out & Payout API Endpoint
+
+# 2. 🔒 SECURE Check-Out & Escrow Payout API Endpoint (MERCHANT ONLY)
 @app.post("/bookings/{booking_id}/check-out")
-def check_out_shift(booking_id: int, payment_mode: str = "CASH", db: Session = Depends(get_db)):
+def check_out_shift(
+    booking_id: int, 
+    payment_mode: str = "CASH", 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token) # <-- SECURITY GATE
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only Merchants can end a shift.")
+
+    merchant_id = int(current_user.get("sub"))
     booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-        
-    if not booking.check_in_time:
-        raise HTTPException(status_code=400, detail="Cannot check out without checking in first!")
-        
+    
+    if not booking or not booking.check_in_time:
+        raise HTTPException(status_code=400, detail="Invalid booking or not checked in.")
     if booking.check_out_time:
         raise HTTPException(status_code=400, detail="Already checked out!")
+
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if shift.merchant_id != merchant_id:
+        raise HTTPException(status_code=403, detail="You do not own this shift.")
         
     booking.check_out_time = datetime.utcnow()
     booking.payout_status = "COMPLETED"
-    
-    # Calculate payout with 0% platform fee
-    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
-
-    # 🐛 THE BUG FIX: Actually tell the Shift table the job is over!
     shift.status = "COMPLETED"
 
+    # --- 💰 ESCROW FINANCIAL CALCULATION ---
     total_pay = float(shift.pay_rate)
-    commission = round(total_pay * PLATFORM_COMMISSION_RATE, 2)
+    commission = round(total_pay * PLATFORM_COMMISSION_RATE, 2) 
     partner_amt = total_pay - commission
-    
+
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+
+    # LOGIC 1: CASH PAYMENT
+    if payment_mode == "CASH":
+        # Merchant pays Partner physical cash. Platform silently deducts commission from Partner Wallet.
+        if commission > 0 and partner_profile:
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) - commission
+            wallet_ledger = models.WalletTransaction(
+                partner_id=booking.partner_id,
+                amount=-commission, 
+                transaction_type="COMMISSION_FEE",
+                description=f"Platform fee for Shift #{shift.id} (Cash gig)"
+            )
+            db.add(wallet_ledger)
+
+    # LOGIC 2: UPI ESCROW PAYMENT
+    elif payment_mode == "UPI":
+        # Merchant pays Platform via UPI. Platform takes cut, adds remainder to Partner Wallet.
+        if partner_profile:
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) + partner_amt
+            wallet_ledger = models.WalletTransaction(
+                partner_id=booking.partner_id,
+                amount=partner_amt, 
+                transaction_type="GIG_PAYOUT",
+                description=f"Payout for Shift #{shift.id} (UPI Escrow)"
+            )
+            db.add(wallet_ledger)
+
+    # Record the master transaction
     db_transaction = models.Transaction(
         booking_id=booking.id,
         total_amount=total_pay,
@@ -1588,8 +1764,8 @@ def check_out_shift(booking_id: int, payment_mode: str = "CASH", db: Session = D
         partner_payout=partner_amt,
         utr_no=f"{payment_mode}_" + str(int(datetime.utcnow().timestamp()))
     )
-    
     db.add(db_transaction)
+
     db.commit()
     db.refresh(booking)
     
@@ -1631,6 +1807,37 @@ def get_partner_earnings(
         "partner_id": partner_id,
         "total_shifts_completed": completed_shifts,
         "total_earnings": float(total_amount) if total_amount else 0.0
+    }
+
+@app.get("/partner/wallet")
+def get_partner_wallet(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Only Partners can view their wallet.")
+
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+
+    if not profile:
+        raise HTTPException(status_code=404, detail="Partner profile not found.")
+
+    # Fetch ledger history (latest 20 transactions)
+    transactions = db.query(models.WalletTransaction).filter(
+        models.WalletTransaction.partner_id == partner_id
+    ).order_by(models.WalletTransaction.id.desc()).limit(20).all()
+
+    history = []
+    for t in transactions:
+        history.append({
+            "id": t.id,
+            "amount": float(t.amount),
+            "type": t.transaction_type,
+            "description": t.description,
+            "date": t.created_at.strftime("%d %b %Y, %I:%M %p") if t.created_at else "Unknown"
+        })
+
+    return {
+        "wallet_balance": float(profile.wallet_balance),
+        "transactions": history
     }
 
 # --- MANAGER DASHBOARD API ---
@@ -1786,29 +1993,32 @@ def search_city_manager(
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Gatekeeper: Only Super Admin
-    if current_user.get("role") != "ADMIN":
+    if str(current_user.get("role")).upper() != "ADMIN":
         raise HTTPException(status_code=403, detail="Super Admin access required.")
         
-    # Search User table for City Managers where the zone contains the query string
+    # 🚀 TG-202: Powerful Multi-Column Search
     city_managers = db.query(models.User).filter(
         models.User.role == "MANAGER",
-        models.User.zone.ilike(f"%{query}%")
+        or_(
+            models.User.zone.ilike(f"%{query}%"),
+            models.User.city.ilike(f"%{query}%"),
+            models.User.phone.ilike(f"%{query}%")
+        )
     ).all()
     
     if not city_managers:
-        raise HTTPException(status_code=404, detail="No City Manager found for this region.")
+        raise HTTPException(status_code=404, detail="No City Manager found for this search.")
         
     results = []
     for cm in city_managers:
-        # Fetch from the ManagerProfile table instead!
         profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == cm.id).first()
         if profile:
             results.append({
                 "user_id": cm.id,
-                "role_label": "CITY MANAGER", # 🔥 This tells the frontend what badge to show
+                "role_label": "CITY MANAGER", 
                 "phone": cm.phone,
                 "assigned_zone": cm.zone,
+                "city": cm.city, # <-- Passing City to the UI
                 "full_name": getattr(profile, "full_name", "Unknown Name"),
                 "verification_status": getattr(profile, "verification_status", "PENDING"),
                 "selfie_image": getattr(profile, "selfie_image", None),
@@ -1875,6 +2085,40 @@ def invite_zonal_manager(
     }
 
 
+# --- SUPER ADMIN MASTER DASHBOARD STATS ---
+@app.get("/admin/dashboard-stats", response_model=schemas.AdminDashboardResponse)
+def get_admin_dashboard_stats(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Absolute God-Mode Gatekeeper
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    # 1. Sum up EVERY platform commission ever collected
+    total_rev = db.query(func.sum(models.Transaction.platform_commission)).scalar() or 0.0
+    
+    # 2. Total active users across all cities
+    merchants_count = db.query(models.User).filter(models.User.role == "MERCHANT").count()
+    partners_count = db.query(models.User).filter(models.User.role == "PARTNER").count()
+    
+    # 3. Total active gigs (Open, Accepted, or Running right now)
+    active_gigs = db.query(models.Shift).filter(
+        models.Shift.status.in_(["OPEN", "ACCEPTED", "IN_PROGRESS"])
+    ).count()
+
+    # 4. Grab the 15 most recent financial transactions across the platform
+    recent_txs = db.query(models.Transaction).order_by(models.Transaction.id.desc()).limit(15).all()
+
+    return {
+        "total_revenue": float(total_rev),
+        "total_merchants": merchants_count,
+        "total_partners": partners_count,
+        "active_gigs_count": active_gigs,
+        "recent_transactions": recent_txs
+    }
+
+
 # --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---
 @app.get("/zonal-manager/search")
 def search_city_managers_for_zonal(
@@ -1882,14 +2126,21 @@ def search_city_managers_for_zonal(
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Gatekeeper: Only Zonal Managers
-    if current_user.get("role") != "ZONAL_MANAGER":
+    # 🚀 TG-201: Uppercase standardizer prevents 403 token mismatches
+    if str(current_user.get("role")).upper() != "ZONAL_MANAGER":
         raise HTTPException(status_code=403, detail="Not authorized.")
         
-    # Search City Managers by Zone OR Phone Number
+    zonal_manager_id = int(current_user.get("sub"))
+    zm_user = db.query(models.User).filter(models.User.id == zonal_manager_id).first()
+
+    # Search City Managers, but lock it so they can ONLY see their own Zone
     city_managers = db.query(models.User).filter(
         models.User.role == "MANAGER",
-        (models.User.zone.ilike(f"%{query}%")) | (models.User.phone.ilike(f"%{query}%"))
+        models.User.zone == zm_user.zone, 
+        or_(
+            models.User.city.ilike(f"%{query}%"),
+            models.User.phone.ilike(f"%{query}%")
+        )
     ).all()
     
     if not city_managers:
@@ -1904,6 +2155,7 @@ def search_city_managers_for_zonal(
                 "role_label": "CITY MANAGER",
                 "phone": cm.phone,
                 "assigned_zone": cm.zone,
+                "city": cm.city, # <-- Passing City to the UI
                 "full_name": getattr(profile, "full_name", "Unknown Name"),
                 "verification_status": getattr(profile, "verification_status", "PENDING"),
                 "selfie_image": getattr(profile, "selfie_image", None),
@@ -2239,3 +2491,78 @@ def activate_zonal_manager(
     db.commit()
     
     return {"message": "Account fully activated!"}
+
+# ==========================================
+#        CLOUD TELEPHONY (TWILIO PROXY CALLING)
+# ==========================================
+
+# --- 🚀 CLOUD TELEPHONY: TRIGGER PROXY CALL ---
+@app.post("/bookings/{booking_id}/trigger-call")
+def trigger_proxy_call(
+    booking_id: int, 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    
+    merchant_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+    partner_user = db.query(models.User).filter(models.User.id == booking.partner_id).first()
+
+    caller_role = current_user.get("role")
+    
+    # Determine who clicked the button and who they are trying to reach
+    if caller_role == "MERCHANT":
+        initiator_phone = merchant_user.phone
+        receiver_type = "PARTNER"
+    elif caller_role == "PARTNER":
+        initiator_phone = partner_user.phone
+        receiver_type = "MERCHANT"
+    else:
+        raise HTTPException(status_code=403, detail="Unauthorized role for calling")
+
+    try:
+        client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        
+        # Step 1: Twilio calls the person who clicked the button FIRST
+        call = client.calls.create(
+            to=f"+91{initiator_phone}", # Assuming Indian numbers
+            from_=TWILIO_PHONE_NUMBER,
+            # Step 2: When they pick up, Twilio asks this URL what to do next
+            url=f"{NGROK_BASE_URL}/twilio/bridge/{booking_id}?target={receiver_type}"
+        )
+        return {"message": "Call initiated! Please answer your phone to be connected.", "call_sid": call.sid}
+    except Exception as e:
+        print(f"Twilio Error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to initiate secure call. Check your Twilio credentials.")
+
+
+# --- 🚀 CLOUD TELEPHONY: THE TWIML BRIDGE WEBHOOK ---
+@app.post("/twilio/bridge/{booking_id}")
+@app.get("/twilio/bridge/{booking_id}")
+def twilio_bridge_call(booking_id: int, target: str, db: Session = Depends(get_db)):
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+
+    # Determine who Twilio needs to dial next
+    if target == "PARTNER":
+        target_user = db.query(models.User).filter(models.User.id == booking.partner_id).first()
+    else:
+        target_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+
+    target_phone = f"+91{target_user.phone}"
+
+    # Step 3: Respond to Twilio with XML instructing it to Dial the other person
+    twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <Response>
+        <Say>Connecting you securely via Tenali Gig. Please hold.</Say>
+        <Dial callerId="{TWILIO_PHONE_NUMBER}">
+            <Number>{target_phone}</Number>
+        </Dial>
+    </Response>
+    """
+    
+    return Response(content=twiml, media_type="application/xml")

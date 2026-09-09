@@ -61,6 +61,9 @@ class PartnerProfile(Base):
     selfie_image = Column(String(255), nullable=True)
     skills = Column(JSON, default=[])
 
+    # 💰 NEW: The Partner's Prepaid Wallet Balance
+    wallet_balance = Column(Numeric(10, 2), default=0.00)
+
 # 3. Manager Profiles Table
 class ManagerProfile(Base):
     __tablename__ = "manager_profiles"
@@ -189,3 +192,14 @@ class ZonalManagerProfile(Base):
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
     is_verified = Column(Boolean, default=False)
+
+# 9. Partner Wallet Transactions Table
+class WalletTransaction(Base):
+    __tablename__ = "wallet_transactions"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    partner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    amount = Column(Numeric(10, 2), nullable=False) # Positive = Recharge, Negative = Fee Deduction
+    transaction_type = Column(String(50)) # 'RECHARGE', 'COMMISSION_FEE', 'CANCELLATION_PENALTY'
+    description = Column(String(255))
+    created_at = Column(DateTime, server_default=func.now())

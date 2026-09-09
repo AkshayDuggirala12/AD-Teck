@@ -58,6 +58,14 @@ class BookingResponse(BaseModel):
     class Config:
         from_attributes = True
 
+# --- OTP AUTH SCHEMAS ---
+class OTPRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15)
+
+class OTPVerify(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15)
+    otp: str = Field(..., min_length=4, max_length=6)
+
 # --- AUTH SCHEMAS ---
 class Token(BaseModel):
     access_token: str
@@ -156,6 +164,21 @@ class EarningsResponse(BaseModel):
     total_shifts_completed: int
     total_earnings: float
 
+# --- WALLET SCHEMAS ---
+class WalletTransactionResponse(BaseModel):
+    id: int
+    amount: float
+    transaction_type: str
+    description: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+class WalletDashboardResponse(BaseModel):
+    wallet_balance: float
+    transactions: List[WalletTransactionResponse]
+
 # --- MANAGER PROFILE SCHEMAS ---
 class ManagerProfileBase(BaseModel):
     full_name: str
@@ -244,3 +267,21 @@ class PartnerRegisterRequest(BaseModel):
 class InviteMerchantRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
     business_type: str = Field(..., description="Selected from dropdown or 'Other' input")
+# --- ADMIN MASTER DASHBOARD SCHEMAS ---
+class AdminTransactionResponse(BaseModel):
+    id: int
+    booking_id: int
+    total_amount: float
+    platform_commission: float
+    partner_payout: float
+    utr_no: str
+
+    class Config:
+        from_attributes = True
+
+class AdminDashboardResponse(BaseModel):
+    total_revenue: float
+    total_merchants: int
+    total_partners: int
+    active_gigs_count: int
+    recent_transactions: List[AdminTransactionResponse]
