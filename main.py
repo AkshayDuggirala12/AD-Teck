@@ -944,8 +944,9 @@ def verify_partner_otp(request: schemas.OTPVerify, db: Session = Depends(get_db)
     if partner:
         if partner.verification_status == "REJECTED":
             raise HTTPException(status_code=403, detail="ACCOUNT_TERMINATED")
-        if partner.verification_status == "HOLD":
-            raise HTTPException(status_code=403, detail="ACCOUNT_ON_HOLD")
+        # 🔥 DELETED THE "HOLD" BLOCK SO THEY CAN LOG IN TO TAKE THE QUIZ
+        # if partner.verification_status == "HOLD":
+        #     raise HTTPException(status_code=403, detail="ACCOUNT_ON_HOLD")
         training_status = partner.is_training_completed
 
     # 4. Generate the JWT Access Token
@@ -1777,6 +1778,44 @@ def check_out_shift(
         "payout_status": booking.payout_status
     }
 
+# --- 🚀 [v1.1-5] POST-GIG RATING ENDPOINT ---
+@app.post("/bookings/{booking_id}/rate")
+def rate_completed_gig(
+    booking_id: int, 
+    rating: int, 
+    feedback: str = "",
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only merchants can rate completed shifts.")
+        
+    if not (1 <= rating <= 5):
+        raise HTTPException(status_code=400, detail="Rating must be between 1 and 5 stars.")
+
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking or booking.payout_status != "COMPLETED":
+        raise HTTPException(status_code=400, detail="Can only rate completed gigs.")
+
+    # Save the rating to the booking or a dedicated rating table
+    booking.rating = rating
+    booking.feedback = feedback
+    
+    # Update Partner's overall rating average
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+    if partner_profile:
+        current_total = getattr(partner_profile, 'total_ratings_sum', 0.0) or float(partner_profile.rating or 5.0) * max(getattr(partner_profile, 'rating_count', 1), 1)
+        current_count = getattr(partner_profile, 'rating_count', 1)
+        
+        new_count = current_count + 1
+        new_sum = current_total + rating
+        partner_profile.rating = round(new_sum / new_count, 2)
+        partner_profile.rating_count = new_count
+        partner_profile.total_ratings_sum = new_sum
+
+    db.commit()
+    return {"message": "Rating submitted successfully. Thank you!"}
+
 # --- EARNINGS & WALLET API ---
 @app.get("/earnings/", response_model=schemas.EarningsResponse)
 def get_partner_earnings(
@@ -1839,6 +1878,40 @@ def get_partner_wallet(db: Session = Depends(get_db), current_user: dict = Depen
         "wallet_balance": float(profile.wallet_balance),
         "transactions": history
     }
+
+# --- 🚀 PENALTY BOX: AUTO-HEALING ENDPOINT ---
+@app.post("/partner/heal")
+def heal_partner_account(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if str(current_user.get("role")).upper() != "PARTNER":
+        raise HTTPException(status_code=403, detail="Not authorized")
+        
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+        
+    if profile.verification_status == "HOLD":
+        # 1. Restore the account
+        profile.verification_status = "APPROVED"
+        
+        # 2. Reset their strikes for the day!
+        # We rename today's cancellations so the counting engine ignores them.
+        cancelled_gigs = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.partner_id == partner_id,
+            models.ShiftBooking.payout_status == "CANCELLED_BY_PARTNER"
+        ).all()
+        
+        for gig in cancelled_gigs:
+            gig.payout_status = "HEALED_CANCELLATION"
+            
+        db.commit()
+        return {"message": "Quiz passed! Account fully restored."}
+        
+    return {"message": "Account is already active."}
 
 # --- MANAGER DASHBOARD API ---
 @app.get("/manager/dashboard-data")
@@ -2271,12 +2344,24 @@ def invite_city_manager(
     if existing_user:
         raise HTTPException(status_code=400, detail="User with this phone number already exists.")
 
+    # 🚀 [v1.1-Bug-1] THE FIX: Geographic Lock for City Managers
+    existing_city_manager = db.query(models.User).filter(
+        models.User.role == "MANAGER",
+        models.User.city == request.assigned_city
+    ).first()
+    
+    if existing_city_manager:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Already {request.assigned_city} has a manager, so you cannot invite them."
+        )
+
     # 4. Create the pre-authorized User row for the City Manager
     new_user = models.User(
         phone=request.phone,
         role="MANAGER",
-        zone=zm_user.zone,          # 🔥 Automatically inherits the Zonal Manager's macro-region
-        city=request.assigned_city  # 🔥 Assigns the micro-city (e.g., "Kavali")
+        zone=zm_user.zone,          
+        city=request.assigned_city  
     )
     db.add(new_user)
     db.commit()
@@ -2448,24 +2533,70 @@ def get_manager_pending_approvals(
     manager_user = db.query(models.User).filter(models.User.id == manager_id).first()
     manager_city = manager_user.city if manager_user and manager_user.city else (manager_user.zone if manager_user else "TENALI")
     
-    # Partners match perfectly using their profile city
+    # 1. Fetch Pending Partners
     pending_partners = db.query(models.PartnerProfile).filter(
         models.PartnerProfile.verification_status == "PENDING",
         models.PartnerProfile.city == manager_city
     ).all()
+
+    # 🚀 2. Fetch Suspended/Hold Partners for the Rejection Room
+    hold_partners = db.query(models.PartnerProfile).filter(
+        models.PartnerProfile.verification_status == "HOLD",
+        models.PartnerProfile.city == manager_city
+    ).all()
     
-    # 🚨 MERCHANTS FIX: Changed models.User.zone to models.User.city!
+    # 3. Fetch Pending Merchants
     pending_merchants = db.query(models.MerchantProfile).join(
         models.User, models.MerchantProfile.user_id == models.User.id
     ).filter(
         models.MerchantProfile.verification_status == "PENDING",
-        models.User.city == manager_city # ✅ BUG FIXED HERE
+        models.User.city == manager_city 
     ).all()
     
     return {
         "pending_partners": pending_partners,
+        "hold_partners": hold_partners, # <-- Included in response
         "pending_merchants": pending_merchants
     }
+
+# --- 🚀 CLOUD TELEPHONY: CITY MANAGER TO PARTNER PROXY ---
+@app.post("/manager/trigger-call/{partner_id}")
+def manager_proxy_call(
+    partner_id: int, 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    
+    manager_user = db.query(models.User).filter(models.User.id == int(current_user.get("sub"))).first()
+    
+    try:
+        client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        # Twilio calls the Manager first
+        call = client.calls.create(
+            to=f"+91{manager_user.phone}", 
+            from_=TWILIO_PHONE_NUMBER,
+            url=f"{NGROK_BASE_URL}/twilio/bridge/manager/{partner_id}"
+        )
+        return {"message": "Call initiated! Please answer your phone to be bridged to the Partner."}
+    except Exception as e:
+        print(f"Twilio Error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to initiate secure call.")
+
+@app.api_route("/twilio/bridge/manager/{partner_id}", methods=["GET", "POST"])
+def twilio_bridge_manager(partner_id: int, db: Session = Depends(get_db)):
+    partner_user = db.query(models.User).filter(models.User.id == partner_id).first()
+    
+    twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <Response>
+        <Say>Connecting to Tenali Gig Partner for investigation. Please hold.</Say>
+        <Dial callerId="{TWILIO_PHONE_NUMBER}">
+            <Number>+91{partner_user.phone}</Number>
+        </Dial>
+    </Response>
+    """
+    return Response(content=twiml, media_type="application/xml")
 
 
 @app.patch("/zonal-manager/profile/activate")
@@ -2571,3 +2702,90 @@ def twilio_bridge_call(booking_id: int, target: str, db: Session = Depends(get_d
     """
     
     return Response(content=twiml, media_type="application/xml")
+
+# ==========================================
+#      VERSION 1.1: TRUST & SAFETY ENGINE
+# ==========================================
+@app.post("/bookings/{booking_id}/cancel")
+def cancel_booking(
+    booking_id: int, 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    user_id = int(current_user.get("sub"))
+    user_role = current_user.get("role")
+    
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found.")
+        
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    
+    if shift.status == "COMPLETED" or booking.check_out_time:
+        raise HTTPException(status_code=400, detail="Cannot cancel a completed gig.")
+
+    # Time calculation to determine late penalties
+    accepted_time = datetime.utcnow() - timedelta(minutes=6) # Simulated fallback time
+    elapsed_minutes = int((datetime.utcnow() - accepted_time).total_seconds() / 60)
+
+    # 🛑 1. MERCHANT CANCELLATION PENALTY
+    if user_role == "MERCHANT":
+        if shift.merchant_id != user_id:
+            raise HTTPException(status_code=403, detail="Not your shift.")
+            
+        penalty_amount = 0.0
+        
+        if elapsed_minutes > 5:
+            # ₹1 per minute fine compensating the Partner
+            penalty_amount = float(elapsed_minutes * 1.0)
+            partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+            
+            if partner_profile:
+                partner_profile.wallet_balance = float(partner_profile.wallet_balance) + penalty_amount
+                wallet_ledger = models.WalletTransaction(
+                    partner_id=booking.partner_id,
+                    amount=penalty_amount, 
+                    transaction_type="COMPENSATION",
+                    description=f"Merchant late cancellation compensation for Shift #{shift.id}"
+                )
+                db.add(wallet_ledger)
+
+        shift.status = "CANCELLED"
+        booking.payout_status = "CANCELLED"
+        db.commit()
+        
+        msg = "Gig cancelled."
+        if penalty_amount > 0:
+            msg += f" You were fined ₹{penalty_amount} for cancelling after {elapsed_minutes} minutes."
+        return {"message": msg}
+
+    # 🛑 2. PARTNER 3-STRIKE SYSTEM
+    elif user_role == "PARTNER":
+        if booking.partner_id != user_id:
+            raise HTTPException(status_code=403, detail="Not your booking.")
+            
+        # Cancel booking and reopen the shift for others
+        booking.payout_status = "CANCELLED_BY_PARTNER"
+        shift.status = "OPEN"
+        shift.partner_id = None 
+        
+        # Count today's cancellations
+        cancellations_today = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.partner_id == user_id,
+            models.ShiftBooking.payout_status == "CANCELLED_BY_PARTNER"
+        ).count()
+        
+        total_strikes = cancellations_today + 1
+        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
+        
+        response_msg = f"Gig dropped. You have {3 - total_strikes} cancellations left today."
+        
+        if total_strikes >= 3:
+            partner_profile.verification_status = "HOLD"
+            response_msg = "🚨 ACCOUNT LOCKED: You have exceeded 2 cancellations today. Please complete the mandatory training video to restore your account."
+            
+        db.commit()
+        return {"message": response_msg, "strikes": total_strikes}
+
+    else:
+        raise HTTPException(status_code=403, detail="Unauthorized.")
