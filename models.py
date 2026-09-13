@@ -74,6 +74,12 @@ class ManagerProfile(Base):
     email = Column(String(255), nullable=True)
     assigned_city = Column(String(100), nullable=False) # e.g., "TENALI", "VIJAYAWADA"
     
+    # --- 🚀 [v1.3-1] NEW HR COLUMNS ---
+    gender = Column(String(20), nullable=True)
+    education_qualification = Column(String(150), nullable=True)
+    education_certificate_image = Column(String, nullable=True)
+    # ----------------------------------
+
     # KYC Details
     aadhaar_no = Column(String(12), nullable=False)
     aadhaar_front_image = Column(String, nullable=False)
@@ -176,6 +182,12 @@ class ZonalManagerProfile(Base):
     # 🔥 TASK 1: Changed from assigned_state to assigned_zone
     assigned_zone = Column(String(100), nullable=False)
     
+    # --- 🚀 [v1.3-1] NEW HR COLUMNS ---
+    gender = Column(String(20), nullable=True)
+    education_qualification = Column(String(150), nullable=True)
+    education_certificate_image = Column(String, nullable=True)
+    # ----------------------------------
+    
     # KYC Details (Indian Citizenship Verification)
     aadhaar_no = Column(String(12), nullable=False)
     aadhaar_front_image = Column(String, nullable=False)
@@ -214,5 +226,3 @@ class ManagerActionLog(Base):
     target_user_id = Column(Integer)
     target_role = Column(String) # "PARTNER", "MERCHANT", "MANAGER"
     created_at = Column(DateTime, default=datetime.utcnow)
-
-    

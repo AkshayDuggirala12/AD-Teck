@@ -185,6 +185,13 @@ class ManagerProfileBase(BaseModel):
     email: str
     assigned_city: str
     current_address: str
+
+    # --- 🚀 [v1.3-1] NEW HR FIELDS ---
+    gender: Optional[str] = None
+    education_qualification: Optional[str] = None
+    education_certificate_image: Optional[str] = None
+    # ----------------------------------
+
     aadhaar_no: str
     aadhaar_front_image: str
     aadhaar_back_image: str
@@ -213,6 +220,12 @@ class ZonalManagerProfileBase(BaseModel):
     # 🔥 TASK 1: Changed from assigned_state to assigned_zone
     assigned_zone: str = Field(..., min_length=2)
     
+    # --- 🚀 [v1.3-1] NEW HR FIELDS ---
+    gender: Optional[str] = None
+    education_qualification: Optional[str] = None
+    education_certificate_image: Optional[str] = None
+    # ----------------------------------
+
     aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
     aadhaar_front_image: str = Field(..., min_length=5)
     aadhaar_back_image: str = Field(..., min_length=5)
@@ -254,10 +267,6 @@ class InviteZonalManagerRequest(BaseModel):
 class InviteCityManagerRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="City Manager's mobile number")
     assigned_city: str = Field(..., min_length=2, description="The specific city they will control")
-
-# --- CITY MANAGER INVITE SCHEMAS ---
-class InviteMerchantRequest(BaseModel):
-    phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
 
 # --- PARTNER PUBLIC REGISTRATION SCHEMA ---
 class PartnerRegisterRequest(BaseModel):

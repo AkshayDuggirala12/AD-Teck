@@ -2188,6 +2188,12 @@ def search_zone_manager(
                 "assigned_zone": zm.zone,
                 "full_name": getattr(profile, "full_name", "Unknown Name"),
                 "verification_status": getattr(profile, "verification_status", "PENDING"),
+                # 🚀 NEW HR FIELDS
+                "gender": getattr(profile, "gender", None),
+                "education_qualification": getattr(profile, "education_qualification", None),
+                "education_certificate_image": getattr(profile, "education_certificate_image", None),
+                "current_address": getattr(profile, "current_address", None),
+                # EXISTING FIELDS
                 "selfie_image": getattr(profile, "selfie_image", None),
                 "bank_account": getattr(profile, "bank_account", None),
                 "ifsc_code": getattr(profile, "ifsc_code", None),
@@ -2231,6 +2237,12 @@ def search_city_manager(
                 "city": cm.city, # <-- Passing City to the UI
                 "full_name": getattr(profile, "full_name", "Unknown Name"),
                 "verification_status": getattr(profile, "verification_status", "PENDING"),
+                # 🚀 NEW HR FIELDS
+                "gender": getattr(profile, "gender", None),
+                "education_qualification": getattr(profile, "education_qualification", None),
+                "education_certificate_image": getattr(profile, "education_certificate_image", None),
+                "current_address": getattr(profile, "current_address", None),
+                # EXISTING FIELDS
                 "selfie_image": getattr(profile, "selfie_image", None),
                 "bank_account": getattr(profile, "bank_account", None),
                 "ifsc_code": getattr(profile, "ifsc_code", None),
@@ -2339,6 +2351,52 @@ def get_admin_dashboard_stats(
         "recent_transactions": recent_txs
     }
 
+# --- 🚀 [v1.3-4] ACTIVE TERRITORIES ENDPOINT ---
+@app.get("/admin/active-territories")
+def get_active_territories(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if str(current_user.get("role")).upper() != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    # 1. Fetch Approved Zonal Managers
+    approved_zonals = db.query(models.ZonalManagerProfile, models.User).join(
+        models.User, models.ZonalManagerProfile.user_id == models.User.id
+    ).filter(models.ZonalManagerProfile.verification_status == "APPROVED").all()
+
+    # 2. Fetch Approved City Managers
+    approved_cities = db.query(models.ManagerProfile, models.User).join(
+        models.User, models.ManagerProfile.user_id == models.User.id
+    ).filter(models.ManagerProfile.verification_status == "APPROVED").all()
+
+    territories = {}
+
+    # Group Zonal Managers
+    for profile, user in approved_zonals:
+        zone = user.zone
+        if zone not in territories:
+            territories[zone] = {"zonal_manager": None, "city_managers": []}
+        territories[zone]["zonal_manager"] = {
+            "name": profile.full_name,
+            "phone": user.phone,
+            "gender": profile.gender,
+            "education": profile.education_qualification
+        }
+
+    # Group City Managers under their respective Zones
+    for profile, user in approved_cities:
+        zone = user.zone
+        if zone not in territories:
+            territories[zone] = {"zonal_manager": None, "city_managers": []}
+        
+        territories[zone]["city_managers"].append({
+            "city": user.city,
+            "name": profile.full_name,
+            "phone": user.phone,
+            "gender": profile.gender,
+            "education": profile.education_qualification
+        })
+
+    # Convert the dictionary to a list for the frontend
+    return [{"zone": k, **v} for k, v in territories.items()]
 
 # --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---
 @app.get("/zonal-manager/search")
@@ -2381,6 +2439,12 @@ def search_city_managers_for_zonal(
                 "city": cm.city, # <-- Passing City to the UI
                 "full_name": getattr(profile, "full_name", "Unknown Name"),
                 "verification_status": getattr(profile, "verification_status", "PENDING"),
+                # 🚀 NEW HR FIELDS
+                "gender": getattr(profile, "gender", None),
+                "education_qualification": getattr(profile, "education_qualification", None),
+                "education_certificate_image": getattr(profile, "education_certificate_image", None),
+                "current_address": getattr(profile, "current_address", None),
+                # EXISTING FIELDS
                 "selfie_image": getattr(profile, "selfie_image", None),
                 "bank_account": getattr(profile, "bank_account", None),
                 "ifsc_code": getattr(profile, "ifsc_code", None),
