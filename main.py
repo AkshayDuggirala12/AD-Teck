@@ -959,6 +959,57 @@ def verify_partner_otp(request: schemas.OTPVerify, db: Session = Depends(get_db)
     
     return {"access_token": access_token, "token_type": "bearer"}
 
+# --- 🚀 [v1.2-Bug-3] MERCHANT OTP AUTHENTICATION GATEWAY ---
+
+@app.post("/merchant/send-otp")
+def send_merchant_otp(request: schemas.OTPRequest, db: Session = Depends(get_db)):
+    # 1. Gatekeeper: Verify the City Manager actually invited this number
+    user = db.query(models.User).filter(models.User.phone == request.phone, models.User.role == "MERCHANT").first()
+    if not user:
+        raise HTTPException(
+            status_code=404, 
+            detail="Merchant account not found. Please contact your local City Manager for an invite link."
+        )
+    
+    # 2. Generate and store the 4-digit OTP
+    otp_code = str(random.randint(1000, 9999))
+    mock_otp_store[request.phone] = otp_code
+    
+    # 3. Trigger WhatsApp API
+    print(f"🏪 WHATSAPP MESSAGE SENT TO {request.phone}: 'Your Tenali Gig Merchant Login OTP is {otp_code}'")
+    
+    return {"message": "OTP sent successfully via WhatsApp"}
+
+@app.post("/merchant/verify-otp", response_model=schemas.Token)
+def verify_merchant_otp(request: schemas.OTPVerify, db: Session = Depends(get_db)):
+    # 1. Check OTP validity
+    stored_otp = mock_otp_store.get(request.phone)
+    if not stored_otp or stored_otp != request.otp:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
+        
+    # 2. Fetch the pre-authorized user
+    user = db.query(models.User).filter(models.User.phone == request.phone, models.User.role == "MERCHANT").first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Merchant account not found.")
+
+    # 3. Security Check: Are they suspended or terminated?
+    merchant = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == user.id).first()
+    if merchant:
+        if merchant.verification_status == "REJECTED":
+            raise HTTPException(status_code=403, detail="ACCOUNT_TERMINATED: Your access has been revoked.")
+        if merchant.verification_status == "HOLD":
+            raise HTTPException(status_code=403, detail="ACCOUNT_ON_HOLD: Please clear your dues or contact your City Manager.")
+
+    # 4. Generate the secure JWT token
+    access_token = auth.create_access_token(
+        data={"sub": str(user.id), "role": user.role}
+    )
+    
+    # Clean up the OTP
+    del mock_otp_store[request.phone]
+    
+    return {"access_token": access_token, "token_type": "bearer"}
+
 # Create User API Endpoint
 @app.post("/users/", response_model=schemas.UserResponse)
 def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
@@ -2145,6 +2196,18 @@ def invite_zonal_manager(
     if existing_user:
         raise HTTPException(status_code=400, detail="User with this phone number already exists.")
 
+    #    [v1.2-Bug-1] THE FIX: Geographic Lock for Zonal Managers
+    existing_zone_manager = db.query(models.User).filter(
+        models.User.role == "ZONAL_MANAGER",
+        models.User.zone == request.assigned_zone
+    ).first()
+    
+    if existing_zone_manager:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Already {request.assigned_zone} has a manager, so you cannot invite them."
+        )
+
     # 3. Create the pre-authorized User row for the Zonal Manager
     new_user = models.User(
         phone=request.phone,
@@ -2159,7 +2222,6 @@ def invite_zonal_manager(
         "message": f"Zonal Manager invited successfully for {request.assigned_zone}!", 
         "user_id": new_user.id
     }
-
 
 # --- SUPER ADMIN MASTER DASHBOARD STATS ---
 @app.get("/admin/dashboard-stats", response_model=schemas.AdminDashboardResponse)
