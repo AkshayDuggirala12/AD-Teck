@@ -1,5 +1,6 @@
 from sqlalchemy import Column, Integer, String, Boolean, Numeric, ForeignKey, DateTime, JSON
 from sqlalchemy.sql import func
+from datetime import datetime
 from database import Base
 
 # 1. Users Table
@@ -203,3 +204,15 @@ class WalletTransaction(Base):
     transaction_type = Column(String(50)) # 'RECHARGE', 'COMMISSION_FEE', 'CANCELLATION_PENALTY'
     description = Column(String(255))
     created_at = Column(DateTime, server_default=func.now())
+
+# 10. Manager Action Audit Log Table
+class ManagerActionLog(Base):
+    __tablename__ = "manager_action_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    manager_id = Column(Integer, index=True) 
+    action_type = Column(String) # "APPROVED", "REJECTED", "HOLD"
+    target_user_id = Column(Integer)
+    target_role = Column(String) # "PARTNER", "MERCHANT", "MANAGER"
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    

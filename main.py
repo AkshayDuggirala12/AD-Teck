@@ -828,6 +828,25 @@ def get_current_user_token(token: str = Depends(oauth2_scheme)):
 def read_root():
     return {"message": "Welcome to Tenali Gig Platform API! The backend is live."}
 
+# --- [v1.2-2] SUPER ADMIN AUDIT TRAIL LOGIC ---
+def log_manager_action(db: Session, manager_id: int, action_type: str, target_user_id: int, target_role: str):
+    log_entry = models.ManagerActionLog(
+        manager_id=manager_id,
+        action_type=action_type,
+        target_user_id=target_user_id,
+        target_role=target_role
+    )
+    db.add(log_entry)
+
+@app.get("/admin/audit-logs")
+def get_audit_logs(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+    
+    # Fetches the latest 100 actions taken by any manager across the platform
+    logs = db.query(models.ManagerActionLog).order_by(models.ManagerActionLog.id.desc()).limit(100).all()
+    return logs
+
 # Database Reset Endpoint (Fresh tables with new columns)
 @app.get("/reset-db")
 def reset_database():
@@ -1200,8 +1219,10 @@ def get_all_shifts(
     return shifts
 
 # Partner gig accept chesinappudu hit ayye route (WITH STRICT VALIDATION)
+# --- 🚀 [v1.2-1] RAPIDO "FASTEST FINGER FIRST" DB LOCK ---
 @app.post("/shifts/{shift_id}/accept")
 def accept_shift(shift_id: int, partner_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    # 1. Ensure the partner doesn't already have an active gig
     active_shift = db.query(models.Shift).filter(
         models.Shift.partner_id == partner_id,
         models.Shift.status.in_(["ACCEPTED", "IN_PROGRESS"])
@@ -1210,34 +1231,44 @@ def accept_shift(shift_id: int, partner_id: int, background_tasks: BackgroundTas
     if active_shift:
         raise HTTPException(status_code=400, detail="You already have an active gig!")
 
-    shift = db.query(models.Shift).filter(models.Shift.id == shift_id).first()
+    # 2. 🔒 THE ROW LOCK: with_for_update() prevents race conditions!
+    # If two partners hit this exact line simultaneously, the database forces 
+    # one to wait until the first transaction finishes.
+    shift = db.query(models.Shift).filter(
+        models.Shift.id == shift_id
+    ).with_for_update().first()
+
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found")
+        
+    # 3. Double-check the status after acquiring the lock
     if shift.status != "OPEN":
+        # The gig was snagged by whoever got the lock first
         raise HTTPException(status_code=400, detail="Too late! Shift is already accepted by someone else.")
 
+    # 4. Lock the gig to the winning Partner
     shift.status = "ACCEPTED"
     shift.partner_id = partner_id
 
-    # 🚀 GENERATE THE RAPIDO OTP
+    # 5. Generate the Check-In PIN
     otp_code = str(random.randint(1000, 9999))
 
-    # Create the booking record for Check-in / Check-out tracking.
     booking = models.ShiftBooking(
         shift_id=shift.id,
         partner_id=partner_id,
-        start_otp=otp_code, # <-- Save OTP to database
+        start_otp=otp_code, 
         payout_status="PENDING"
     )
     db.add(booking)
+    
+    # 6. Commit releases the padlock so the DB can process the next request
     db.commit()
     db.refresh(booking)
     
-    # 🔥 Broadcast to all remaining online partners that the gig is gone
+    # 7. Broadcast to all remaining online partners that the gig is gone
     background_tasks.add_task(broadcast_shift_taken, shift.id)
     
     return {"message": "Shift successfully accepted", "shift_id": shift.id, "booking_id": booking.id}
-
 # --- CREATE OR UPDATE PARTNER PROFILE API ---
 @app.post("/partner/profile/", response_model=schemas.PartnerProfileResponse)
 def create_or_update_partner_profile(
@@ -1684,10 +1715,13 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
 
 
 # 1. 🔒 SECURE Check-In API Endpoint (MERCHANT ONLY)
+# 1. 🔒 SECURE Geofenced Check-In API Endpoint (MERCHANT ONLY)
 @app.post("/bookings/{booking_id}/check-in")
 def check_in_shift(
     booking_id: int, 
     otp: str, 
+    lat: float, # 🚀 NEW: Live GPS Latitude
+    lng: float, # 🚀 NEW: Live GPS Longitude
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_token) # <-- SECURITY GATE
 ):
@@ -1709,9 +1743,24 @@ def check_in_shift(
     if booking.check_in_time:
         raise HTTPException(status_code=400, detail="Already checked in!")
 
-    # 🔒 THE SECURE HANDSHAKE
+    # 🔒 THE SECURE HANDSHAKE (OTP)
     if booking.start_otp != otp:
         raise HTTPException(status_code=400, detail="Invalid OTP! Please check the 4-digit code on the Partner's screen.")
+
+    # 📍 THE GEOFENCE LOCK (200 METERS)
+    merchant_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+    if not merchant_profile or not merchant_profile.lat or not merchant_profile.lng:
+        raise HTTPException(status_code=400, detail="Merchant shop location is missing. Please contact support.")
+
+    # Calculate distance between the live device and the registered shop
+    distance_km = calculate_distance(lat, lng, float(merchant_profile.lat), float(merchant_profile.lng))
+    
+    if distance_km > 0.2:  # 0.2 km = 200 meters
+        distance_meters = int(distance_km * 1000)
+        raise HTTPException(
+            status_code=403, 
+            detail=f"Geofence Alert: You are {distance_meters} meters away. You must be physically inside the store to check in!"
+        )
 
     # Mark the actual check-in time
     actual_check_in = datetime.utcnow()
@@ -1719,7 +1768,6 @@ def check_in_shift(
     shift.status = "IN_PROGRESS"
 
     # --- 🛑 AUTO-PENALTY LATE DEDUCTION CALCULATION ---
-    # We compare when they ACTUALLY checked in vs when they were SCHEDULED to start
     scheduled_start = shift.start_time.replace(tzinfo=None)
 
     if actual_check_in > scheduled_start:
@@ -1728,16 +1776,12 @@ def check_in_shift(
 
         # Give a 5-minute grace period for traffic/parking
         if late_minutes > 5:
-            # Figure out exactly how much they earn per minute
             scheduled_duration_minutes = int((shift.end_time.replace(tzinfo=None) - scheduled_start).total_seconds() / 60)
 
             if scheduled_duration_minutes > 0:
                 per_minute_rate = float(shift.pay_rate) / scheduled_duration_minutes
-
-                # Calculate the exact penalty for the time they missed
                 penalty = late_minutes * per_minute_rate
-
-                # Slash the pay rate securely in the database (never goes below 0)
+                
                 new_pay = max(float(shift.pay_rate) - penalty, 0.0)
                 shift.pay_rate = new_pay
                 print(f"⚠️ PENALTY APPLIED: Partner was {late_minutes} mins late. Pay slashed by ₹{round(penalty, 2)}.")
@@ -1745,7 +1789,7 @@ def check_in_shift(
 
     db.commit()
     db.refresh(booking)
-    return {"message": "OTP Verified! Shift started successfully.", "check_in_time": booking.check_in_time}
+    return {"message": "OTP & GPS Verified! Shift started successfully.", "check_in_time": booking.check_in_time}
 
 
 # 2. 🔒 SECURE Check-Out & Escrow Payout API Endpoint (MERCHANT ONLY)
@@ -1928,6 +1972,45 @@ def get_partner_wallet(db: Session = Depends(get_db), current_user: dict = Depen
     return {
         "wallet_balance": float(profile.wallet_balance),
         "transactions": history
+    }
+
+# --- 🚀 [v1.2-5] PARTNER WALLET RECHARGE GATEWAY ---
+@app.post("/partner/wallet/recharge")
+def recharge_partner_wallet(
+    amount: float,
+    payment_ref: str, # e.g., 'UPI_TXN_987654321'
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Only Partners can recharge their wallets.")
+        
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Recharge amount must be greater than zero.")
+
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+
+    # Add the funds to their wallet
+    profile.wallet_balance = float(profile.wallet_balance) + amount
+
+    # Log the successful UPI recharge into the ledger
+    wallet_ledger = models.WalletTransaction(
+        partner_id=partner_id,
+        amount=amount, 
+        transaction_type="RECHARGE",
+        description=f"Wallet top-up via UPI (Ref: {payment_ref})"
+    )
+    db.add(wallet_ledger)
+    
+    db.commit()
+    
+    return {
+        "message": f"Successfully recharged ₹{amount}. Your new balance is ₹{profile.wallet_balance}.",
+        "new_balance": float(profile.wallet_balance)
     }
 
 # --- 🚀 PENALTY BOX: AUTO-HEALING ENDPOINT ---
@@ -2383,6 +2466,9 @@ def verify_city_manager(
         raise HTTPException(status_code=404, detail="City Manager not found.")
         
     manager.verification_status = request.status
+    
+    log_manager_action(db, int(current_user.get("sub")), request.status, manager_id, "MANAGER")
+    
     db.commit()
     return {"message": f"City Manager successfully {request.status}."}
 
@@ -2520,6 +2606,10 @@ def verify_partner(
         raise HTTPException(status_code=404, detail="Partner not found.")
         
     partner.verification_status = request.status
+    
+    # Add this line right before db.commit()
+    log_manager_action(db, int(current_user.get("sub")), request.status, partner_id, "PARTNER")
+    
     db.commit()
     
     return {"message": f"Partner successfully {request.status}."}
@@ -2579,6 +2669,9 @@ def verify_merchant(
         
     # Update status to APPROVED or REJECTED
     merchant.verification_status = request.status
+    
+    log_manager_action(db, int(current_user.get("sub")), request.status, merchant_id, "MERCHANT")
+    
     db.commit()
     
     return {"message": f"Merchant successfully {request.status}."}
@@ -2851,3 +2944,55 @@ def cancel_booking(
 
     else:
         raise HTTPException(status_code=403, detail="Unauthorized.")
+
+
+# --- 🚀 [v1.2-3] THE GHOST PARTNER TIMEOUT SWEEP ---
+@app.post("/admin/cron/ghost-timeout")
+def execute_ghost_partner_sweep(db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    
+    # Target: Partners who haven't entered the Check-In PIN 15 minutes past the start time
+    cutoff_time = now - timedelta(minutes=15)
+    
+    ghost_shifts = db.query(models.Shift).filter(
+        models.Shift.status == "ACCEPTED",
+        models.Shift.start_time < cutoff_time
+    ).all()
+    
+    ghost_count = 0
+    for shift in ghost_shifts:
+        booking = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.shift_id == shift.id,
+            models.ShiftBooking.payout_status == "PENDING"
+        ).first()
+        
+        partner_id = shift.partner_id
+        
+        # 1. Terminate the active booking
+        if booking:
+            booking.payout_status = "GHOST_CANCELLATION"
+            
+        # 2. Unlock the shift and throw it back onto the live radar for others
+        shift.status = "OPEN"
+        shift.partner_id = None
+        
+        # 3. 🚨 Financial Penalty (Hits their wallet directly)
+        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+        if partner_profile:
+            penalty = 50.0  # ₹50 fine for a No-Show
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) - penalty
+            
+            wallet_ledger = models.WalletTransaction(
+                partner_id=partner_id,
+                amount=-penalty,
+                transaction_type="GHOST_PENALTY",
+                description=f"No-show penalty for Shift #{shift.id}"
+            )
+            db.add(wallet_ledger)
+            # Note: Because of our Negative Balance Blocker from earlier, if this drops 
+            # them below -₹100, they are instantly banned from the radar.
+            
+        ghost_count += 1
+        
+    db.commit()
+    return {"message": f"Sweep complete. {ghost_count} ghost partners penalized and shifts reopened."}
