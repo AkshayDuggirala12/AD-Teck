@@ -61,6 +61,8 @@ class PartnerProfile(Base):
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
     skills = Column(JSON, default=[])
+    # 🚀 [v1.4-1] Soft Reject / Correction Loop
+    correction_notes = Column(String(500), nullable=True)
 
     # 💰 NEW: The Partner's Prepaid Wallet Balance
     wallet_balance = Column(Numeric(10, 2), default=0.00)
@@ -96,6 +98,8 @@ class ManagerProfile(Base):
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
+    # 🚀 [v1.4-1] Soft Reject / Correction Loop
+    correction_notes = Column(String(500), nullable=True)
 
 
 # 4. Shifts Table
@@ -170,6 +174,8 @@ class MerchantProfile(Base):
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
+    # 🚀 [v1.4-1] Soft Reject / Correction Loop
+    correction_notes = Column(String(500), nullable=True)
 
 # 8. Zonal Manager (Macro-Zone Head) Profiles
 class ZonalManagerProfile(Base):
@@ -205,6 +211,8 @@ class ZonalManagerProfile(Base):
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
     is_verified = Column(Boolean, default=False)
+    # 🚀 [v1.4-1] Soft Reject / Correction Loop
+    correction_notes = Column(String(500), nullable=True)
 
 # 9. Partner Wallet Transactions Table
 class WalletTransaction(Base):

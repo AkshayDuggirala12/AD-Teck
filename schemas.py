@@ -247,11 +247,12 @@ class ZonalManagerProfileResponse(ZonalManagerProfileBase):
         from_attributes = True
 
 # --- VERIFICATION REQUEST SCHEMA ---
+# --- VERIFICATION REQUEST SCHEMA ---
 class VerifyRequest(BaseModel):
-    status: str  # "APPROVED", "HOLD", or "REJECTED"
-    hold_until: Optional[datetime] = None # Accepts the expiration time
+    status: str  # "APPROVED", "HOLD", "REJECTED", or "REQUIRES_CORRECTION"
+    hold_until: Optional[datetime] = None 
+    correction_notes: Optional[str] = None # 🚀 NEW: Captures the fix instructions
 
-# Create a new schema just for the final activation step
 class ProfileActivation(BaseModel):
     selfie_image: str
     bank_account: str

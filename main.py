@@ -1058,6 +1058,70 @@ def get_user(user_id: int, db: Session = Depends(get_db)):
         
     return db_user
 
+# --- 🚀 [v1.4-4] SMART ACCOUNT DELETION (FINANCIAL GATEKEEPER) ---
+@app.post("/users/delete-account")
+def delete_user_account(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    user_id = int(current_user.get("sub"))
+    role = current_user.get("role")
+    
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if role == "PARTNER":
+        profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
+        if profile:
+            # 1. The Financial Gatekeeper
+            balance = float(profile.wallet_balance)
+            if balance < 0:
+                raise HTTPException(
+                    status_code=402, 
+                    detail=f"Please clear your pending dues of ₹{abs(balance)} before closing your account."
+                )
+            if balance > 0:
+                raise HTTPException(
+                    status_code=400, 
+                    detail=f"Please withdraw your wallet balance of ₹{balance} before deleting your account."
+                )
+            
+            # 2. Soft Delete & Data Scrambling
+            profile.verification_status = "DELETED"
+            profile.is_online = False
+            profile.full_name = "Deleted Partner"
+            profile.email = "deleted@tenaligig.com"
+            profile.mobile = "0000000000"
+            profile.aadhaar_no = "000000000000"
+            profile.bank_account_no = None
+            profile.ifsc_code = None
+            profile.upi_id = None
+            profile.selfie_image = None
+            profile.aadhaar_front_image = None
+            profile.aadhaar_back_image = None
+
+    elif role == "MERCHANT":
+        profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == user_id).first()
+        if profile:
+            # Soft Delete & Data Scrambling
+            profile.is_active = False
+            profile.verification_status = "DELETED"
+            profile.owner_name = "Deleted Merchant"
+            profile.business_name = "Deleted Business"
+            profile.email = "deleted@tenaligig.com"
+            profile.mobile = "0000000000"
+            profile.aadhaar_no = "000000000000"
+            profile.bank_account_no = None
+            profile.ifsc_code = None
+            profile.upi_id = None
+            profile.selfie_image = None
+            profile.aadhaar_front_image = None
+            profile.aadhaar_back_image = None
+
+    # Scramble the base user login phone to prevent reuse issues while keeping the row
+    user.phone = f"DEL_{user.id}_{int(datetime.utcnow().timestamp())}"
+    
+    db.commit()
+    return {"message": "Account successfully deleted. Your financial records have been securely archived."}
+
 # --- RAPIDO STYLE INSTANT DISPATCH RADAR ---
 async def dispatch_shift_notifications(
     shift_id: int,
@@ -1518,7 +1582,7 @@ def get_business_types(db: Session = Depends(get_db)):
     types = db.query(models.MerchantProfile.business_type).distinct().all()
     
     # We provide a default list just in case the database is empty on day 1
-    default_types = ["RESTAURANT", "CLOUD KITCHEN", "SHOPPING MALL", "RETAIL SHOP", "CSC / MEE SEVA", "DAIRY"]
+    default_types = ["RESTAURANT", "CLOUD KITCHEN", "SHOPPING MALL", "RETAIL SHOP", "CSC / MEE SEVA", "GROCERY STORE", "PHARMACY", "HOSPITAL", "SCHOOL", "COLLEGE", "EVENT VENUE", "WAREHOUSE", "FACTORY"]
     
     # Merge defaults with anything new the Managers have typed in
     db_types = [t[0] for t in types if t[0]]
@@ -1571,6 +1635,43 @@ def calculate_distance(lat1, lon1, lat2, lon2):
     a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
     c = 2 * math.asin(math.sqrt(a))
     return R * c
+
+# --- 🚀 [v1.4-5] ASYNC NOTIFICATION ENGINE ---
+
+async def send_sms_notification(phone: str, message: str):
+    """
+    Placeholder for Twilio / SMS Gateway.
+    In production, this will fire the actual SMS.
+    """
+    try:
+        # NOTE: Uncomment and add credentials when Twilio SMS is live
+        # client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        # message = client.messages.create(
+        #     body=message,
+        #     from_=TWILIO_PHONE_NUMBER,
+        #     to=f"+91{phone}"
+        # )
+        print(f"✉️ [SMS TO {phone}]: {message}")
+    except Exception as e:
+        print(f"Failed to send SMS to {phone}: {e}")
+
+async def send_status_update_alert(phone: str, role: str, status: str, notes: str = None):
+    """
+    Generates the appropriate message based on the user's new status.
+    """
+    if status == "APPROVED":
+        msg = f"Great news! Your Tenali Gig {role} profile has been APPROVED. You can now access your dashboard."
+    elif status == "REJECTED":
+        msg = f"Update from Tenali Gig: Your {role} application was not approved. Please contact support for more details."
+    elif status == "HOLD":
+        msg = f"Alert: Your Tenali Gig {role} account has been temporarily SUSPENDED. Please check your app."
+    elif status == "REQUIRES_CORRECTION":
+        msg = f"Action Required: Your Tenali Gig {role} profile needs a fix. Note: {notes}. Please open the app to re-upload your documents."
+    else:
+        return # Do nothing for standard pending
+
+    # Fire the SMS
+    await send_sms_notification(phone, msg)
 
 @app.get("/find-nearby-partners/")
 def find_nearby_partners(shop_lat: float, shop_lng: float, db: Session = Depends(get_db)):
@@ -2134,6 +2235,7 @@ def get_pending_zonal_managers(
 def verify_zonal_manager(
     manager_id: int, 
     request: schemas.VerifyRequest,
+    background_tasks: BackgroundTasks, # 🚀 NEW
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
@@ -2141,18 +2243,34 @@ def verify_zonal_manager(
         raise HTTPException(status_code=403, detail="Super Admin access required.")
 
     manager = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == manager_id).first()
-    if not manager:
+    manager_user = db.query(models.User).filter(models.User.id == manager_id).first() # Fetch phone
+
+    if not manager or not manager_user:
         raise HTTPException(status_code=404, detail="Zonal Manager profile not found.")
 
     manager.verification_status = request.status
 
-    # Save the hold time, or clear it if approved/rejected.
     if request.status == "HOLD":
         manager.hold_until = request.hold_until
+        manager.correction_notes = None
+    elif request.status == "REQUIRES_CORRECTION":
+        manager.correction_notes = request.correction_notes
+        manager.hold_until = None
     else:
         manager.hold_until = None
+        manager.correction_notes = None
 
     db.commit()
+
+    # 🚀 Fire Async Notification
+    background_tasks.add_task(
+        send_status_update_alert, 
+        manager_user.phone, 
+        "Zonal Manager", 
+        request.status, 
+        request.correction_notes
+    )
+
     return {"message": f"Zonal Manager {manager_id} has been successfully updated to {request.status}."}
 
 # --- ADMIN ROUTE: SEARCH ZONAL MANAGER BY ZONE OR PHONE ---
@@ -2255,6 +2373,7 @@ def search_city_manager(
 def admin_verify_city_manager(
     manager_id: int, 
     request: schemas.VerifyRequest,
+    background_tasks: BackgroundTasks, # 🚀 NEW
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
@@ -2262,18 +2381,34 @@ def admin_verify_city_manager(
         raise HTTPException(status_code=403, detail="Super Admin access required.")
 
     manager = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == manager_id).first()
-    if not manager:
+    manager_user = db.query(models.User).filter(models.User.id == manager_id).first() # Fetch phone
+
+    if not manager or not manager_user:
         raise HTTPException(status_code=404, detail="City Manager profile not found.")
 
     manager.verification_status = request.status
 
-    # Save the hold time, or clear it if approved/rejected.
     if request.status == "HOLD":
         manager.hold_until = request.hold_until
+        manager.correction_notes = None
+    elif request.status == "REQUIRES_CORRECTION":
+        manager.correction_notes = request.correction_notes
+        manager.hold_until = None
     else:
         manager.hold_until = None
+        manager.correction_notes = None
 
     db.commit()
+
+    # 🚀 Fire Async Notification
+    background_tasks.add_task(
+        send_status_update_alert, 
+        manager_user.phone, 
+        "City Manager", 
+        request.status, 
+        request.correction_notes
+    )
+
     return {"message": f"City Manager {manager_id} has been successfully updated to {request.status}."}
 
 @app.post("/admin/invite-zonal-manager")
@@ -2659,6 +2794,7 @@ def activate_manager(
 def verify_partner(
     partner_id: int, 
     request: schemas.VerifyRequest, 
+    background_tasks: BackgroundTasks, # 🚀 NEW
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
@@ -2666,15 +2802,29 @@ def verify_partner(
         raise HTTPException(status_code=403, detail="Not authorized.")
         
     partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
-    if not partner:
+    partner_user = db.query(models.User).filter(models.User.id == partner_id).first() # Fetch phone
+
+    if not partner or not partner_user:
         raise HTTPException(status_code=404, detail="Partner not found.")
         
     partner.verification_status = request.status
     
-    # Add this line right before db.commit()
-    log_manager_action(db, int(current_user.get("sub")), request.status, partner_id, "PARTNER")
+    if request.status == "REQUIRES_CORRECTION":
+        partner.correction_notes = request.correction_notes
+    else:
+        partner.correction_notes = None
     
+    log_manager_action(db, int(current_user.get("sub")), request.status, partner_id, "PARTNER")
     db.commit()
+
+    # 🚀 Fire Async Notification
+    background_tasks.add_task(
+        send_status_update_alert, 
+        partner_user.phone, 
+        "Partner", 
+        request.status, 
+        request.correction_notes
+    )
     
     return {"message": f"Partner successfully {request.status}."}
 
@@ -2720,23 +2870,37 @@ def invite_merchant(
 def verify_merchant(
     merchant_id: int, 
     request: schemas.VerifyRequest, 
+    background_tasks: BackgroundTasks, # 🚀 NEW
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Security: Only City Managers can approve merchants
     if current_user.get("role") != "MANAGER":
         raise HTTPException(status_code=403, detail="Not authorized.")
         
     merchant = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
-    if not merchant:
+    merchant_user = db.query(models.User).filter(models.User.id == merchant_id).first() # Fetch phone
+
+    if not merchant or not merchant_user:
         raise HTTPException(status_code=404, detail="Merchant not found.")
         
-    # Update status to APPROVED or REJECTED
     merchant.verification_status = request.status
     
-    log_manager_action(db, int(current_user.get("sub")), request.status, merchant_id, "MERCHANT")
+    if request.status == "REQUIRES_CORRECTION":
+        merchant.correction_notes = request.correction_notes
+    else:
+        merchant.correction_notes = None
     
+    log_manager_action(db, int(current_user.get("sub")), request.status, merchant_id, "MERCHANT")
     db.commit()
+
+    # 🚀 Fire Async Notification
+    background_tasks.add_task(
+        send_status_update_alert, 
+        merchant_user.phone, 
+        "Merchant", 
+        request.status, 
+        request.correction_notes
+    )
     
     return {"message": f"Merchant successfully {request.status}."}
 
