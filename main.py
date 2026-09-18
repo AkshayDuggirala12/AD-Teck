@@ -900,9 +900,17 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
 
 @app.post("/partner/register")
 def register_partner(request: schemas.PartnerRegisterRequest, db: Session = Depends(get_db)):
-    # 1. Check if this phone number is already registered
-    existing_user = db.query(models.User).filter(models.User.phone == request.phone).first()
-    if existing_user:
+    # 1. Check if this phone number is already registered AS A PARTNER
+    #    🔥 FIX: Scoped by role == "PARTNER" to match the role-scoped lookup used by
+    #    /partner/send-otp and /partner/verify-otp. Previously this checked the phone
+    #    globally, so a number already registered under a different role (e.g. MERCHANT,
+    #    MANAGER) would block partner registration with a 400 here, then fail login with
+    #    a 404 because no PARTNER row existed for that phone — a dead-end for the user.
+    existing_partner = db.query(models.User).filter(
+        models.User.phone == request.phone,
+        models.User.role == "PARTNER"
+    ).first()
+    if existing_partner:
         raise HTTPException(status_code=400, detail="Phone number already registered. Please proceed to login.")
 
     # 2. Create the User row for the Partner
