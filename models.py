@@ -234,3 +234,16 @@ class ManagerActionLog(Base):
     target_user_id = Column(Integer)
     target_role = Column(String) # "PARTNER", "MERCHANT", "MANAGER"
     created_at = Column(DateTime, default=datetime.utcnow)
+
+# Add this to models.py
+class Campaign(Base):
+    __tablename__ = "campaigns"
+
+    id = Column(Integer, primary_key=True, index=True)
+    sponsor_name = Column(String, index=True)
+    banner_image_url = Column(String)
+    target_dashboard = Column(String, index=True) # ZONAL, MANAGER, MERCHANT, or PARTNER
+    redirect_url = Column(String, nullable=True)
+    start_date = Column(DateTime)
+    end_date = Column(DateTime)
+    is_active = Column(Boolean, default=True)

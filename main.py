@@ -2541,6 +2541,56 @@ def get_active_territories(db: Session = Depends(get_db), current_user: dict = D
     # Convert the dictionary to a list for the frontend
     return [{"zone": k, **v} for k, v in territories.items()]
 
+# ==========================================
+#      VERSION 1.6: DYNAMIC AD ENGINE
+# ==========================================
+
+@app.post("/admin/ads", response_model=schemas.CampaignResponse)
+def create_campaign(
+    campaign: schemas.CampaignCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Security: Only Super Admin can schedule platform-wide advertisements
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required to schedule ads.")
+
+    new_campaign = models.Campaign(**campaign.dict())
+    db.add(new_campaign)
+    db.commit()
+    db.refresh(new_campaign)
+    return new_campaign
+
+@app.get("/ads/active")
+def get_active_ad(
+    role: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token) 
+):
+    now = datetime.utcnow()
+    
+    # Query for an active ad matching the requested role and current time window
+    campaign = db.query(models.Campaign).filter(
+        models.Campaign.target_dashboard == role.upper(),
+        models.Campaign.is_active == True,
+        models.Campaign.start_date <= now,
+        models.Campaign.end_date >= now
+    ).order_by(models.Campaign.id.desc()).first() # Gets the most recently added valid campaign
+
+    if not campaign:
+        # Graceful degradation: Frontend will hide the ad banner if has_ad is false
+        return {"has_ad": False, "ad": None}
+
+    return {
+        "has_ad": True,
+        "ad": {
+            "id": campaign.id,
+            "sponsor_name": campaign.sponsor_name,
+            "banner_image_url": campaign.banner_image_url,
+            "redirect_url": campaign.redirect_url
+        }
+    }
+
 # --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---
 @app.get("/zonal-manager/search")
 def search_city_managers_for_zonal(

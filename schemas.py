@@ -296,3 +296,22 @@ class AdminDashboardResponse(BaseModel):
     total_partners: int
     active_gigs_count: int
     recent_transactions: List[AdminTransactionResponse]
+
+    # Add this to schemas.py
+class CampaignBase(BaseModel):
+    sponsor_name: str
+    banner_image_url: str
+    target_dashboard: str
+    redirect_url: Optional[str] = None
+    start_date: datetime
+    end_date: datetime
+    is_active: bool = True
+
+class CampaignCreate(CampaignBase):
+    pass
+
+class CampaignResponse(CampaignBase):
+    id: int
+
+    class Config:
+        from_attributes = True
