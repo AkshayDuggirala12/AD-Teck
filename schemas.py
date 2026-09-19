@@ -315,3 +315,13 @@ class CampaignResponse(CampaignBase):
 
     class Config:
         from_attributes = True
+
+
+
+class IncidentActionRequest(BaseModel):
+    action: str  # "RESOLVED" or "REJECTED"
+    notes: Optional[str] = None
+
+class FreezeRequest(BaseModel):
+    user_id: int
+    reason: str        

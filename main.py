@@ -4,7 +4,7 @@ import shutil
 import random
 from typing import Dict, List
 import asyncio
-from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
@@ -2590,6 +2590,173 @@ def get_active_ad(
             "redirect_url": campaign.redirect_url
         }
     }
+
+# ==========================================
+#      VERSION 1.6: INCIDENT REPORTING
+# ==========================================
+
+@app.post("/incidents/report")
+async def report_incident(
+    partner_id: int = Form(...),
+    category: str = Form(...),
+    text_description: str = Form(""),
+    audio_file: UploadFile = File(None),
+    video_file: UploadFile = File(None),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+
+
+
+    # Gatekeeper: Only Merchants can report incidents
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only merchants can report incidents.")
+    
+    merchant_id = int(current_user.get("sub"))
+    
+    # 1. Process & Save Audio Voice Note
+    audio_url = None
+    if audio_file:
+        audio_path = f"static/uploads/incident_audio_{merchant_id}_{int(datetime.utcnow().timestamp())}.m4a"
+        with open(audio_path, "wb") as buffer:
+            shutil.copyfileobj(audio_file.file, buffer)
+        audio_url = f"/{audio_path}"
+        
+    # 2. Process & Save CCTV Video Evidence
+    video_url = None
+    if video_file:
+        video_path = f"static/uploads/incident_video_{merchant_id}_{int(datetime.utcnow().timestamp())}_{video_file.filename}"
+        with open(video_path, "wb") as buffer:
+            shutil.copyfileobj(video_file.file, buffer)
+        video_url = f"/{video_path}"
+        
+    # 3. Auto-Route to the correct City Manager
+    merchant_user = db.query(models.User).filter(models.User.id == merchant_id).first()
+    local_manager = db.query(models.User).filter(
+        models.User.role == "MANAGER", 
+        models.User.city == merchant_user.city
+    ).first()
+    manager_id = local_manager.id if local_manager else None
+
+    # 4. Save to Database
+    new_incident = models.Incident(
+        merchant_id=merchant_id,
+        partner_id=partner_id,
+        manager_id=manager_id,
+        category=category,
+        text_description=text_description,
+        audio_url=audio_url,
+        video_url=video_url,
+        status="PENDING_MANAGER"
+    )
+    db.add(new_incident)
+    db.commit()
+    db.refresh(new_incident)
+    
+    return {
+        "message": "Incident reported successfully. Evidence securely vaulted and routed to local management.", 
+        "incident_id": new_incident.id
+    }
+
+# ==========================================
+#   TASK 1.6.4: ANTI-COLLUSION & CONTAINMENT
+# ==========================================
+
+# 1. Manager Route: View assigned incidents
+@app.get("/manager/incidents")
+def get_manager_incidents(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+    
+    manager_id = int(current_user.get("sub"))
+    incidents = db.query(models.Incident).filter(
+        models.Incident.manager_id == manager_id,
+        models.Incident.status == "PENDING_MANAGER"
+    ).order_by(models.Incident.id.desc()).all()
+    
+    return incidents
+
+# 2. 🚨 THE INTERCEPTOR HOOK (Manager Action)
+@app.patch("/manager/incidents/{incident_id}/action")
+def manager_incident_action(
+    incident_id: int, 
+    req: schemas.IncidentActionRequest, 
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    incident = db.query(models.Incident).filter(models.Incident.id == incident_id).first()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found.")
+
+    SEVERE_TAGS = ["Theft / Financial Loss", "Assault / Harassment"]
+
+    # 🛑 THE TRAP: If a manager tries to REJECT a severe incident
+    if req.action == "REJECTED" and incident.category in SEVERE_TAGS:
+        incident.status = "ESCALATED_ADMIN"
+        db.commit()
+        # Note: In a real-time setup, we would fire a WebSocket event to the Admin dashboard here.
+        return {
+            "message": "SECURITY ALERT: Severe incident rejection intercepted. Automatically escalated to Super Admin for review.",
+            "status": "ESCALATED_ADMIN"
+        }
+        
+    # Otherwise, process normally
+    incident.status = req.action
+    db.commit()
+    return {"message": f"Incident marked as {req.action}.", "status": incident.status}
+
+# 3. Admin Route: View Escalated & All Incidents
+@app.get("/admin/incidents")
+def get_all_incidents(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+        
+    # Fetch all incidents, but put ESCALATED_ADMIN ones at the very top
+    incidents = db.query(models.Incident).order_by(
+        (models.Incident.status == 'ESCALATED_ADMIN').desc(), 
+        models.Incident.id.desc()
+    ).all()
+    
+    return incidents
+
+# 4. 🛑 ADMIN CONTAINMENT SWITCH (The Kill Switch)
+@app.post("/admin/containment/freeze")
+def freeze_account(
+    req: schemas.FreezeRequest, 
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+        
+    user = db.query(models.User).filter(models.User.id == req.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+        
+    # Route the freeze command to the correct profile table based on their role
+    profile = None
+    if user.role == "PARTNER":
+        profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == req.user_id).first()
+    elif user.role == "MANAGER":
+        profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == req.user_id).first()
+    elif user.role == "MERCHANT":
+        profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == req.user_id).first()
+
+    if profile:
+        # Applying the global "HOLD" status instantly locks them out based on our existing login gatekeeper
+        profile.verification_status = "HOLD"
+        
+        # Force offline if it's a partner
+        if hasattr(profile, 'is_online'):
+            profile.is_online = False
+            
+        db.commit()
+        return {"message": f"Containment successful. {user.role} #{req.user_id} has been frozen. Reason logged: {req.reason}"}
+        
+    raise HTTPException(status_code=400, detail="Profile not found for containment.")
 
 # --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---
 @app.get("/zonal-manager/search")

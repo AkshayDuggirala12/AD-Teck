@@ -247,3 +247,18 @@ class Campaign(Base):
     start_date = Column(DateTime)
     end_date = Column(DateTime)
     is_active = Column(Boolean, default=True)
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+
+    id = Column(Integer, primary_key=True, index=True)
+    merchant_id = Column(Integer, index=True)
+    partner_id = Column(Integer, index=True)
+    manager_id = Column(Integer, index=True, nullable=True)
+    category = Column(String, index=True)
+    text_description = Column(String, nullable=True)
+    audio_url = Column(String, nullable=True)
+    video_url = Column(String, nullable=True)
+    status = Column(String, default="PENDING_MANAGER")
+    created_at = Column(DateTime, default=datetime.utcnow)
