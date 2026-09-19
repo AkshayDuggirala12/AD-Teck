@@ -252,6 +252,7 @@ class VerifyRequest(BaseModel):
     status: str  # "APPROVED", "HOLD", "REJECTED", or "REQUIRES_CORRECTION"
     hold_until: Optional[datetime] = None 
     correction_notes: Optional[str] = None # 🚀 NEW: Captures the fix instructions
+    documents_verified: bool = False # 🚀 NEW: The integrity lock
 
 class ProfileActivation(BaseModel):
     selfie_image: str

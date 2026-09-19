@@ -2802,30 +2802,32 @@ def activate_manager(
 def verify_partner(
     partner_id: int, 
     request: schemas.VerifyRequest, 
-    background_tasks: BackgroundTasks, # 🚀 NEW
+    background_tasks: BackgroundTasks, 
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
     if current_user.get("role") != "MANAGER":
         raise HTTPException(status_code=403, detail="Not authorized.")
         
+    # 🚀 TASK 1.6.1: THE INTEGRITY GATE
+    if request.status == "APPROVED" and not request.documents_verified:
+        raise HTTPException(
+            status_code=400, 
+            detail="SECURITY VIOLATION: You must visually verify all KYC documents before approving."
+        )
+        
     partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
-    partner_user = db.query(models.User).filter(models.User.id == partner_id).first() # Fetch phone
+    partner_user = db.query(models.User).filter(models.User.id == partner_id).first() 
 
     if not partner or not partner_user:
         raise HTTPException(status_code=404, detail="Partner not found.")
         
     partner.verification_status = request.status
-    
-    if request.status == "REQUIRES_CORRECTION":
-        partner.correction_notes = request.correction_notes
-    else:
-        partner.correction_notes = None
+    partner.correction_notes = request.correction_notes if request.status == "REQUIRES_CORRECTION" else None
     
     log_manager_action(db, int(current_user.get("sub")), request.status, partner_id, "PARTNER")
     db.commit()
 
-    # 🚀 Fire Async Notification
     background_tasks.add_task(
         send_status_update_alert, 
         partner_user.phone, 
@@ -2878,30 +2880,32 @@ def invite_merchant(
 def verify_merchant(
     merchant_id: int, 
     request: schemas.VerifyRequest, 
-    background_tasks: BackgroundTasks, # 🚀 NEW
+    background_tasks: BackgroundTasks, 
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
     if current_user.get("role") != "MANAGER":
         raise HTTPException(status_code=403, detail="Not authorized.")
         
+    # 🚀 TASK 1.6.1: THE INTEGRITY GATE
+    if request.status == "APPROVED" and not request.documents_verified:
+        raise HTTPException(
+            status_code=400, 
+            detail="SECURITY VIOLATION: You must visually verify all Merchant documents before approving."
+        )
+        
     merchant = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
-    merchant_user = db.query(models.User).filter(models.User.id == merchant_id).first() # Fetch phone
+    merchant_user = db.query(models.User).filter(models.User.id == merchant_id).first() 
 
     if not merchant or not merchant_user:
         raise HTTPException(status_code=404, detail="Merchant not found.")
         
     merchant.verification_status = request.status
-    
-    if request.status == "REQUIRES_CORRECTION":
-        merchant.correction_notes = request.correction_notes
-    else:
-        merchant.correction_notes = None
+    merchant.correction_notes = request.correction_notes if request.status == "REQUIRES_CORRECTION" else None
     
     log_manager_action(db, int(current_user.get("sub")), request.status, merchant_id, "MERCHANT")
     db.commit()
 
-    # 🚀 Fire Async Notification
     background_tasks.add_task(
         send_status_update_alert, 
         merchant_user.phone, 
