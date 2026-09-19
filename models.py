@@ -1,5 +1,6 @@
 from sqlalchemy import Column, Integer, String, Boolean, Numeric, ForeignKey, DateTime, JSON
 from sqlalchemy.sql import func
+from datetime import datetime
 from database import Base
 
 # 1. Users Table
@@ -60,6 +61,11 @@ class PartnerProfile(Base):
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
     skills = Column(JSON, default=[])
+    # 🚀 [v1.4-1] Soft Reject / Correction Loop
+    correction_notes = Column(String(500), nullable=True)
+
+    # 💰 NEW: The Partner's Prepaid Wallet Balance
+    wallet_balance = Column(Numeric(10, 2), default=0.00)
 
 # 3. Manager Profiles Table
 class ManagerProfile(Base):
@@ -70,6 +76,12 @@ class ManagerProfile(Base):
     email = Column(String(255), nullable=True)
     assigned_city = Column(String(100), nullable=False) # e.g., "TENALI", "VIJAYAWADA"
     
+    # --- 🚀 [v1.3-1] NEW HR COLUMNS ---
+    gender = Column(String(20), nullable=True)
+    education_qualification = Column(String(150), nullable=True)
+    education_certificate_image = Column(String, nullable=True)
+    # ----------------------------------
+
     # KYC Details
     aadhaar_no = Column(String(12), nullable=False)
     aadhaar_front_image = Column(String, nullable=False)
@@ -86,6 +98,8 @@ class ManagerProfile(Base):
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
+    # 🚀 [v1.4-1] Soft Reject / Correction Loop
+    correction_notes = Column(String(500), nullable=True)
 
 
 # 4. Shifts Table
@@ -142,6 +156,10 @@ class MerchantProfile(Base):
     mobile = Column(String(15), nullable=True)
     city = Column(String(100), nullable=False)
     
+    # 🔥 TASK 2: Add GPS tracking for the shop
+    lat = Column(Numeric(10, 8), nullable=True)
+    lng = Column(Numeric(11, 8), nullable=True)
+    
     # Business Info
     business_name = Column(String(150), nullable=False)
     business_type = Column(String(50), nullable=False) # e.g., RESTAURANT, CLOTHING, DAIRY
@@ -156,6 +174,8 @@ class MerchantProfile(Base):
     ifsc_code = Column(String(20), nullable=True)
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
+    # 🚀 [v1.4-1] Soft Reject / Correction Loop
+    correction_notes = Column(String(500), nullable=True)
 
 # 8. Zonal Manager (Macro-Zone Head) Profiles
 class ZonalManagerProfile(Base):
@@ -167,6 +187,12 @@ class ZonalManagerProfile(Base):
     
     # 🔥 TASK 1: Changed from assigned_state to assigned_zone
     assigned_zone = Column(String(100), nullable=False)
+    
+    # --- 🚀 [v1.3-1] NEW HR COLUMNS ---
+    gender = Column(String(20), nullable=True)
+    education_qualification = Column(String(150), nullable=True)
+    education_certificate_image = Column(String, nullable=True)
+    # ----------------------------------
     
     # KYC Details (Indian Citizenship Verification)
     aadhaar_no = Column(String(12), nullable=False)
@@ -185,3 +211,26 @@ class ZonalManagerProfile(Base):
     upi_id = Column(String(50), nullable=True)
     selfie_image = Column(String(255), nullable=True)
     is_verified = Column(Boolean, default=False)
+    # 🚀 [v1.4-1] Soft Reject / Correction Loop
+    correction_notes = Column(String(500), nullable=True)
+
+# 9. Partner Wallet Transactions Table
+class WalletTransaction(Base):
+    __tablename__ = "wallet_transactions"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    partner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    amount = Column(Numeric(10, 2), nullable=False) # Positive = Recharge, Negative = Fee Deduction
+    transaction_type = Column(String(50)) # 'RECHARGE', 'COMMISSION_FEE', 'CANCELLATION_PENALTY'
+    description = Column(String(255))
+    created_at = Column(DateTime, server_default=func.now())
+
+# 10. Manager Action Audit Log Table
+class ManagerActionLog(Base):
+    __tablename__ = "manager_action_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    manager_id = Column(Integer, index=True) 
+    action_type = Column(String) # "APPROVED", "REJECTED", "HOLD"
+    target_user_id = Column(Integer)
+    target_role = Column(String) # "PARTNER", "MERCHANT", "MANAGER"
+    created_at = Column(DateTime, default=datetime.utcnow)

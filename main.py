@@ -4,19 +4,27 @@ import shutil
 import random
 from typing import Dict, List
 import asyncio
-from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 import models, schemas
 from database import SessionLocal, engine
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import auth
 import jwt
-from sqlalchemy import func
+from sqlalchemy import func, or_
+from twilio.rest import Client
 
 # Configuration / Setting for platform fee (0% for launch)
-PLATFORM_COMMISSION_RATE = 0.00  # Change to 0.01 later for 1%
+PLATFORM_COMMISSION_RATE = 0.01  # Change to 0.01 later for 1%
+
+# --- CLOUD TELEPHONY (TWILIO) CONFIGURATION ---
+TWILIO_ACCOUNT_SID = "your_twilio_account_sid"
+TWILIO_AUTH_TOKEN = "your_twilio_auth_token"
+TWILIO_PHONE_NUMBER = "+1234567890"  # Your Twilio Virtual Number
+NGROK_BASE_URL = "https://your-ngrok-url.ngrok-free.app" # The public URL Twilio will use to hit your webhook
 
 # Idi Swagger UI ki login ekkada undo chepthundi
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
@@ -28,7 +36,16 @@ app = FastAPI(title="Tenali Gig Platform API")
 # --- CORS Configuration ---
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],  # Frontend URL
+    allow_origins=[
+        "http://localhost:3000",  # Next.js frontend
+        "http://localhost:8081",  # Expo Web
+        "http://localhost:8086",  # Admin Expo Web
+        "http://127.0.0.1:8087",  # Expo Web via loopback IP
+        "http://127.0.0.1:8082",  # zonal admin (Metro Bundler)
+        "http://localhost:8083",  # manager (Metro Bundler)
+        "http://localhost:8084",  # merchant (Metro Bundler)
+        "http://localhost:8085",  # Partner App (Metro Bundler)
+    ],
     allow_credentials=True,
     allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
     allow_headers=["*"],  # Allow all headers
@@ -37,6 +54,9 @@ app.add_middleware(
 
 # Uploads save cheyadaniki oka folder create chestunnam
 os.makedirs("static/uploads", exist_ok=True)
+
+# --- Mount static directory so uploaded images (selfies, IDs, etc.) are servable ---
+app.mount("/static", StaticFiles(directory="static"), name="static")
 
 # Active partner connections track cheyadaniki manager
 class ConnectionManager:
@@ -61,6 +81,18 @@ class ConnectionManager:
             await websocket.send_json(message)
 
 manager = ConnectionManager()
+
+# 🔥 Broadcast when a shift is taken (so other partners know it's gone)
+async def broadcast_shift_taken(shift_id: int):
+    message = {
+        "type": "SHIFT_TAKEN",
+        "shift_id": shift_id
+    }
+    for partner_id, ws in list(manager.active_connections.items()):
+        try:
+            await ws.send_json(message)
+        except Exception:
+            pass
 
 # ==========================================
 # STRICT GEOGRAPHIC HIERARCHY MAP
@@ -231,6 +263,539 @@ ZONE_MAPPING = {
     "Coastal South Bengal": ["Medinipur (Purba/Paschim)", "Jhargram"],
 }
 
+# City-center coordinates used to verify that merchants are physically present
+# in their assigned city during onboarding.
+CITY_COORDINATES = {
+    # Andhra Pradesh
+    "Srikakulam": (18.2949, 83.8938),
+    "Vizianagaram": (18.1067, 83.4116),
+    "Visakhapatnam": (17.6868, 83.2185),
+    "Kakinada": (16.9891, 82.2475),
+    "Rajahmundry": (17.0005, 81.8040),
+    "Eluru": (16.7107, 81.0952),
+    "Guntur": (16.3067, 80.4365),
+    "Vijayawada": (16.5062, 80.6480),
+    "Nellore": (14.4426, 79.9865),
+    "Kurnool": (15.8281, 78.0373),
+    "Kadapa": (14.4673, 78.8242),
+    "Anantapur": (14.6819, 77.6006),
+    "Chittoor": (13.2172, 79.1003),
+    "Tirupati": (13.6288, 79.4192),
+
+    # Arunachal Pradesh
+    "Tawang": (27.5859, 91.8594),
+    "West Kameng": (27.2646, 92.4159),
+    "Itanagar": (27.0844, 93.6053),
+    "Lower Subansiri": (27.5486, 93.8300),
+    "West Siang": (28.1667, 94.8000),
+    "East Siang": (28.0667, 95.3333),
+    "Upper Siang": (28.6500, 95.0500),
+    "Lower Siang": (28.4667, 94.8000),
+    "Lohit": (27.9167, 96.1667),
+    "Anjaw": (28.0667, 96.9167),
+    "Tirap": (27.0167, 95.5667),
+    "Changlang": (27.1300, 95.7167),
+    "Longding": (27.0000, 95.3000),
+
+    # Assam
+    "Guwahati": (26.1445, 91.7362),
+    "Barpeta": (26.3223, 91.0055),
+    "Bongaigaon": (26.4769, 90.5583),
+    "Dhubri": (26.0173, 89.9836),
+    "Tezpur": (26.6528, 92.7926),
+    "Darrang": (26.4500, 92.0333),
+    "Udalguri": (26.7500, 92.1000),
+    "Nagaon": (26.3475, 92.6842),
+    "Morigaon": (26.2500, 92.3333),
+    "Karbi Anglong": (25.8333, 93.4333),
+    "Jorhat": (26.7509, 94.2037),
+    "Dibrugarh": (27.4728, 94.9120),
+    "Tinsukia": (27.4922, 95.3550),
+    "Sivasagar": (26.9850, 94.6367),
+    "Silchar": (24.8333, 92.7789),
+    "Karimganj": (24.8697, 92.3576),
+    "Hailakandi": (24.6833, 92.5667),
+
+    # Bihar
+    "Darbhanga": (26.1542, 85.8918),
+    "Madhubani": (26.3547, 86.0725),
+    "Samastipur": (25.8624, 85.7794),
+    "Muzaffarpur": (26.1225, 85.3906),
+    "Sitamarhi": (26.5945, 85.4903),
+    "Purnia": (25.7771, 87.4753),
+    "Kishanganj": (26.1042, 87.9430),
+    "Katihar": (25.5394, 87.5800),
+    "Araria": (26.1500, 87.5167),
+    "Munger": (25.3757, 86.4735),
+    "Bhagalpur": (25.2445, 86.9718),
+    "Banka": (24.8833, 86.9167),
+    "Lakhisarai": (25.1739, 86.0917),
+    "Jamui": (24.9264, 86.2236),
+    "Patna": (25.5941, 85.1376),
+    "Gaya": (24.7955, 84.9994),
+    "Nalanda": (25.1961, 85.5236),
+    "Nawada": (24.8858, 85.5386),
+    "Jehanabad": (25.2131, 84.9866),
+    "Ara": (25.5563, 84.6636),
+    "Buxar": (25.5642, 83.9775),
+    "Sasaram": (24.9500, 84.0167),
+    "Kaimur": (25.0500, 83.6167),
+
+    # Chhattisgarh
+    "Raipur": (21.2514, 81.6296),
+    "Durg": (21.1904, 81.2849),
+    "Bhilai": (21.2093, 81.4285),
+    "Rajnandgaon": (21.0974, 81.0389),
+    "Bemetara": (21.7167, 81.5333),
+    "Balod": (20.7333, 81.2000),
+    "Jagdalpur": (19.0748, 82.0286),
+    "Bijapur (Chhattisgarh)": (18.8386, 80.8531),
+    "Sukma": (18.3833, 81.6667),
+    "Dantewada": (18.8958, 81.3517),
+    "Narayanpur": (19.7167, 81.2667),
+    "Kondagaon": (19.5833, 81.6667),
+    "Ambikapur": (23.1200, 83.1950),
+    "Koriya": (23.2500, 82.5667),
+    "Jashpur": (22.8833, 84.1333),
+    "Balrampur": (23.6167, 83.6167),
+    "Korba": (22.3595, 82.7501),
+
+    # Goa
+    "Panaji": (15.4909, 73.8278),
+    "Mapusa": (15.5937, 73.8142),
+    "Bicholim": (15.5967, 73.9483),
+    "Pernem": (15.7167, 73.7967),
+    "Margao": (15.2832, 73.9862),
+    "Ponda": (15.4027, 74.0078),
+    "Quepem": (15.2167, 74.0833),
+    "Canacona": (14.9967, 74.0500),
+    "Sanguem": (15.2333, 74.1667),
+
+    # Gujarat
+    "Mehsana": (23.5880, 72.3693),
+    "Patan": (23.8493, 72.1266),
+    "Banaskantha": (24.1722, 72.4383),
+    "Sabarkantha": (23.6000, 72.9667),
+    "Gandhinagar": (23.2156, 72.6369),
+    "Ahmedabad": (23.0225, 72.5714),
+    "Vadodara": (22.3072, 73.1812),
+    "Anand": (22.5645, 72.9289),
+    "Kheda": (22.6939, 72.8615),
+    "Panchmahal": (22.7788, 73.6144),
+    "Surat": (21.1702, 72.8311),
+    "Navsari": (20.9467, 72.9520),
+    "Valsad": (20.5992, 72.9342),
+    "Bharuch": (21.7051, 72.9959),
+    "Tapi": (21.1167, 73.3833),
+    "Dang": (20.7500, 73.6833),
+    "Rajkot": (22.3039, 70.8022),
+    "Jamnagar": (22.4707, 70.0577),
+    "Junagadh": (21.5222, 70.4577),
+    "Bhavnagar": (21.7645, 72.1519),
+    "Porbandar": (21.6417, 69.6293),
+    "Amreli": (21.6032, 71.2172),
+    "Bhuj": (23.2420, 69.6669),
+    "Gandhidham": (23.0833, 70.1333),
+    "Mandvi": (22.8333, 69.3500),
+
+    # Haryana
+    "Gurugram": (28.4595, 77.0266),
+    "Faridabad": (28.4089, 77.3178),
+    "Rewari": (28.1994, 76.6198),
+    "Mahendragarh": (28.2833, 76.1500),
+    "Palwal": (28.1433, 77.3260),
+    "Rohtak": (28.8955, 76.6066),
+    "Jhajjar": (28.6100, 76.6560),
+    "Sonipat": (28.9931, 77.0151),
+    "Panipat": (29.3909, 76.9635),
+    "Jind": (29.3157, 76.3145),
+    "Ambala": (30.3752, 76.7821),
+    "Kurukshetra": (29.9695, 76.8783),
+    "Kaithal": (29.8025, 76.3986),
+    "Panchkula": (30.6942, 76.8606),
+    "Yamunanagar": (30.1290, 77.2674),
+    "Hisar": (29.1492, 75.7217),
+    "Bhiwani": (28.7833, 76.1333),
+    "Sirsa": (29.5321, 75.0280),
+    "Fatehabad": (29.5150, 75.4520),
+    "Charkhi Dadri": (28.5921, 76.2653),
+
+    # Himachal Pradesh
+    "Kangra": (32.1010, 76.2673),
+    "Una": (31.4685, 76.2708),
+    "Hamirpur (HP)": (31.6862, 76.5215),
+    "Bilaspur (HP)": (31.3350, 76.7568),
+    "Solan": (30.9045, 77.0967),
+    "Shimla": (31.1048, 77.1734),
+    "Mandi": (31.7079, 76.9317),
+    "Sirmaur": (30.5590, 77.2960),
+    "Chamba": (32.5560, 76.1260),
+    "Kinnaur": (31.5500, 78.2500),
+    "Lahaul and Spiti": (32.5667, 76.9833),
+    "Kullu": (31.9576, 77.1095),
+
+    # Jharkhand
+    "Hazaribagh": (23.9925, 85.3637),
+    "Ramgarh": (23.6300, 85.5100),
+    "Bokaro": (23.6693, 86.1511),
+    "Dhanbad": (23.7957, 86.4304),
+    "Giridih": (24.1913, 86.3050),
+    "Koderma": (24.4667, 85.6000),
+    "Ranchi": (23.3441, 85.3096),
+    "Khunti": (23.0714, 85.2778),
+    "Gumla": (23.0500, 84.5333),
+    "Simdega": (22.6167, 84.5167),
+    "Lohardaga": (23.4333, 84.6833),
+    "Jamshedpur": (22.8046, 86.2029),
+    "West Singhbhum": (22.5500, 85.8000),
+    "Saraikela-Kharsawan": (22.7000, 85.9333),
+    "Dumka": (24.2676, 87.2497),
+    "Deoghar": (24.4823, 86.6942),
+    "Godda": (24.8267, 87.2136),
+    "Sahibganj": (25.2500, 87.6333),
+    "Pakur": (24.6333, 87.8500),
+    "Jamtara": (23.9667, 86.8000),
+
+    # Karnataka
+    "Mangalore": (12.9141, 74.8560),
+    "Udupi": (13.3409, 74.7421),
+    "Uttara Kannada": (14.8000, 74.1333),
+    "Shimoga": (13.9299, 75.5681),
+    "Chikmagalur": (13.3161, 75.7720),
+    "Kodagu": (12.4244, 75.7382),
+    "Hassan": (13.0072, 76.1004),
+    "Mysore": (12.2958, 76.6394),
+    "Mandya": (12.5242, 76.8958),
+    "Chamarajanagar": (11.9236, 76.9456),
+    "Bengaluru Urban": (12.9716, 77.5946),
+    "Ramanagara": (12.7217, 77.2812),
+    "Tumkur": (13.3379, 77.1173),
+    "Kolar": (13.1362, 78.1298),
+    "Chikkaballapur": (13.4351, 77.7315),
+    "Hubli-Dharwad": (15.3647, 75.1240),
+    "Belgaum": (15.8497, 74.4977),
+    "Bijapur (Karnataka)": (16.8302, 75.7100),
+    "Gulbarga": (17.3297, 76.8343),
+    "Bellary": (15.1394, 76.9214),
+    "Raichur": (16.2076, 77.3463),
+
+    # Kerala
+    "Kasaragod": (12.4996, 74.9869),
+    "Kannur": (11.8745, 75.3704),
+    "Kozhikode": (11.2588, 75.7804),
+    "Wayanad": (11.6854, 76.1320),
+    "Malappuram": (11.0510, 76.0711),
+    "Thrissur": (10.5276, 76.2144),
+    "Palakkad": (10.7867, 76.6548),
+    "Ernakulam": (9.9816, 76.2999),
+    "Idukki": (9.8494, 76.9681),
+    "Kottayam": (9.5916, 76.5222),
+    "Alappuzha": (9.4981, 76.3388),
+    "Pathanamthitta": (9.2648, 76.7870),
+    "Kollam": (8.8932, 76.6141),
+    "Thiruvananthapuram": (8.5241, 76.9366),
+
+    # Madhya Pradesh
+    "Indore": (22.7196, 75.8577),
+    "Ujjain": (23.1765, 75.7885),
+    "Dewas": (22.9676, 76.0534),
+    "Ratlam": (23.3315, 75.0367),
+    "Bhopal": (23.2599, 77.4126),
+    "Khandwa": (21.8225, 76.3505),
+    "Khargone": (21.8225, 75.6100),
+    "Burhanpur": (21.3009, 76.2291),
+    "Sagar": (23.8388, 78.7378),
+    "Chhatarpur": (24.9180, 79.5941),
+    "Tikamgarh": (24.7447, 78.8300),
+    "Damoh": (23.8315, 79.4421),
+    "Panna": (24.7175, 80.1815),
+    "Jabalpur": (23.1815, 79.9864),
+    "Narsinghpur": (22.9469, 79.1948),
+    "Seoni": (22.0864, 79.5449),
+    "Mandla": (22.5978, 80.3711),
+    "Balaghat": (21.8064, 80.1836),
+    "Rewa": (24.5362, 81.3037),
+    "Satna": (24.5734, 80.8322),
+    "Sidhi": (24.4167, 81.8833),
+    "Singrauli": (24.1994, 82.6753),
+    "Shahdol": (23.2955, 81.3572),
+
+    # Maharashtra
+    "Nagpur": (21.1458, 79.0882),
+    "Amravati": (20.9374, 77.7796),
+    "Akola": (20.7002, 77.0082),
+    "Yavatmal": (20.3888, 78.1204),
+    "Chandrapur": (19.9615, 79.2961),
+    "Chhatrapati Sambhajinagar": (19.8762, 75.3433),
+    "Nanded": (19.1383, 77.3210),
+    "Latur": (18.4088, 76.5604),
+    "Beed": (18.9894, 75.7601),
+    "Parbhani": (19.2608, 76.7749),
+    "Jalgaon": (21.0077, 75.5626),
+    "Dhule": (20.9042, 74.7749),
+    "Nandurbar": (21.3667, 74.2400),
+    "Pune": (18.5204, 73.8567),
+    "Satara": (17.6805, 74.0183),
+    "Sangli": (16.8524, 74.5815),
+    "Kolhapur": (16.7050, 74.2433),
+    "Solapur": (17.6599, 75.9064),
+    "Mumbai": (19.0760, 72.8777),
+    "Thane": (19.2183, 72.9781),
+    "Raigad": (18.6414, 72.8722),
+    "Ratnagiri": (16.9902, 73.3120),
+    "Sindhudurg": (16.0667, 73.6833),
+
+    # Manipur
+    "Imphal East": (24.8170, 93.9368),
+    "Imphal West": (24.8170, 93.9000),
+    "Thoubal": (24.6333, 94.0167),
+    "Bishnupur": (24.6300, 93.7600),
+    "Kakching": (24.4964, 93.9836),
+    "Senapati": (25.2667, 94.0167),
+    "Tamenglong": (24.9833, 93.5000),
+    "Kangpokpi": (25.1975, 93.9800),
+    "Ukhrul": (25.0500, 94.3667),
+    "Churachandpur": (24.3333, 93.6833),
+    "Chandel": (24.3300, 94.0200),
+    "Noney": (24.8000, 93.5000),
+    "Pherzawl": (24.2500, 93.3667),
+    "Tengnoupal": (24.3333, 94.2667),
+
+    # Meghalaya
+    "Shillong": (25.5788, 91.8933),
+    "West Khasi Hills": (25.5167, 91.2667),
+    "Ri-Bhoi": (25.9000, 91.8833),
+    "Jowai": (25.4500, 92.2000),
+    "East Jaintia Hills": (25.3667, 92.3333),
+    "Tura": (25.5138, 90.2029),
+    "East Garo Hills": (25.4833, 90.6167),
+    "South Garo Hills": (25.2167, 90.6333),
+    "North Garo Hills": (25.7833, 90.5333),
+
+    # Mizoram
+    "Aizawl": (23.7271, 92.7176),
+    "Kolasib": (24.2245, 92.6785),
+    "Mamit": (23.9300, 92.4900),
+    "Serchhip": (23.3000, 92.8500),
+    "Champhai": (23.4667, 93.3333),
+    "Khawzawl": (23.4333, 93.0500),
+    "Lunglei": (22.8874, 92.7392),
+    "Lawngtlai": (22.5333, 92.9000),
+    "Saiha": (22.4833, 92.9667),
+
+    # Nagaland
+    "Mokokchung": (26.3236, 94.5153),
+    "Wokha": (26.1000, 94.2667),
+    "Zunheboto": (26.0000, 94.5167),
+    "Longleng": (26.5000, 94.8500),
+    "Kohima": (25.6751, 94.1086),
+    "Dimapur": (25.9095, 93.7264),
+    "Peren": (25.5167, 93.7333),
+    "Tuensang": (26.2833, 94.8333),
+    "Mon": (26.7500, 95.0500),
+    "Kiphire": (25.7500, 94.7833),
+    "Noklak": (26.1000, 94.9500),
+
+    # Odisha
+    "Bhubaneswar": (20.2961, 85.8245),
+    "Cuttack": (20.4625, 85.8830),
+    "Puri": (19.8135, 85.8312),
+    "Jagatsinghpur": (20.2667, 86.1667),
+    "Kendrapara": (20.5000, 86.4167),
+    "Balasore": (21.4942, 86.9317),
+    "Bhadrak": (21.0543, 86.5153),
+    "Mayurbhanj": (21.9333, 86.7167),
+    "Keonjhar": (21.6297, 85.5817),
+    "Dhenkanal": (20.6591, 85.5983),
+    "Angul": (20.8397, 85.1017),
+    "Nayagarh": (20.1289, 85.0983),
+    "Sambalpur": (21.4669, 83.9756),
+    "Bargarh": (21.3300, 83.6200),
+    "Bolangir": (20.7100, 83.4900),
+    "Sundargarh": (22.1167, 84.0333),
+    "Koraput": (18.8111, 82.7108),
+    "Malkangiri": (18.3500, 81.9000),
+    "Nabarangpur": (19.2333, 82.5500),
+    "Rayagada": (19.1667, 83.4167),
+    "Kalahandi": (19.9067, 83.1667),
+
+    # Punjab
+    "Amritsar": (31.6340, 74.8723),
+    "Gurdaspur": (32.0410, 75.4053),
+    "Tarn Taran": (31.4500, 74.9167),
+    "Pathankot": (32.2643, 75.6421),
+    "Ludhiana": (30.9010, 75.8573),
+    "Patiala": (30.3398, 76.3869),
+    "Bathinda": (30.2110, 74.9455),
+    "Ferozepur": (30.9331, 74.6225),
+    "Sangrur": (30.2458, 75.8421),
+    "Moga": (30.8158, 75.1712),
+    "Jalandhar": (31.3260, 75.5762),
+    "Hoshiarpur": (31.5322, 75.9114),
+    "Kapurthala": (31.3800, 75.3808),
+    "Nawanshahr": (31.1250, 76.1150),
+
+    # Rajasthan
+    "Jodhpur": (26.2389, 73.0243),
+    "Barmer": (25.7521, 71.3967),
+    "Jaisalmer": (26.9157, 70.9083),
+    "Pali": (25.7714, 73.3234),
+    "Udaipur (Rajasthan)": (24.5854, 73.7125),
+    "Chittorgarh": (24.8887, 74.6269),
+    "Rajsamand": (25.0667, 73.8833),
+    "Bhilwara": (25.3407, 74.6313),
+    "Sikar": (27.6094, 75.1399),
+    "Jhunjhunu": (28.1289, 75.3996),
+    "Churu": (28.2917, 74.9633),
+    "Jaipur": (26.9124, 75.7873),
+    "Ajmer": (26.4499, 74.6399),
+    "Tonk": (26.1667, 75.7833),
+    "Dausa": (26.8925, 76.3315),
+    "Kota": (25.2138, 75.8648),
+    "Bundi": (25.4305, 75.6499),
+    "Baran": (25.1000, 76.5167),
+    "Jhalawar": (24.5980, 76.1630),
+
+    # Sikkim
+    "Gangtok": (27.3389, 88.6065),
+    "Gyalshing": (27.2833, 88.2667),
+    "Mangan": (27.5167, 88.5333),
+    "Namchi": (27.1667, 88.3500),
+
+    # Tamil Nadu
+    "Chennai": (13.0827, 80.2707),
+    "Tiruvallur": (13.1231, 79.9120),
+    "Kanchipuram": (12.8342, 79.7036),
+    "Vellore": (12.9165, 79.1325),
+    "Tiruvannamalai": (12.2253, 79.0747),
+    "Coimbatore": (11.0168, 76.9558),
+    "Erode": (11.3410, 77.7172),
+    "Salem": (11.6643, 78.1460),
+    "Tiruppur": (11.1085, 77.3411),
+    "Namakkal": (11.2189, 78.1677),
+    "Madurai": (9.9252, 78.1198),
+    "Tirunelveli": (8.7139, 77.7567),
+    "Thoothukudi": (8.7642, 78.1348),
+    "Virudhunagar": (9.5850, 77.9624),
+    "Tenkasi": (8.9600, 77.3160),
+    "Thanjavur": (10.7870, 79.1378),
+    "Tiruchirappalli": (10.7905, 78.7047),
+    "Nagapattinam": (10.7654, 79.8420),
+    "Thiruvarur": (10.7661, 79.6345),
+    "Karur": (10.9601, 78.0766),
+    "The Nilgiris": (11.4102, 76.6950),
+    "Dindigul": (10.3624, 77.9695),
+    "Theni": (10.0104, 77.4977),
+
+    # Telangana
+    "Hyderabad": (17.3850, 78.4867),
+    "Medchal": (17.6294, 78.4808),
+    "Rangareddy": (17.3833, 78.3833),
+    "Medak": (18.0460, 78.2696),
+    "Nizamabad": (18.6725, 78.0941),
+    "Karimnagar": (18.4386, 79.1288),
+    "Adilabad": (19.6667, 78.5333),
+    "Mahabubnagar": (16.7488, 77.9855),
+    "Nagarkurnool": (16.4833, 78.3167),
+    "Wanaparthy": (16.3667, 78.0667),
+    "Warangal": (17.9689, 79.5941),
+    "Khammam": (17.2473, 80.1514),
+    "Bhadradri Kothagudem": (17.5500, 80.6167),
+
+    # Tripura
+    "Agartala": (23.8315, 91.2868),
+    "Sepahijala": (23.6500, 91.3500),
+    "Khowai": (24.0667, 91.6000),
+    "Udaipur (Tripura)": (23.5333, 91.4833),
+    "Gomati": (23.5000, 91.4667),
+    "Dharmanagar": (24.3667, 92.1667),
+    "Unakoti": (24.3333, 92.0000),
+    "Kailashahar": (24.3283, 92.0089),
+
+    # Uttar Pradesh
+    "Meerut": (28.9845, 77.7064),
+    "Ghaziabad": (28.6692, 77.4538),
+    "Noida": (28.5355, 77.3910),
+    "Agra": (27.1767, 78.0081),
+    "Aligarh": (27.8974, 78.0880),
+    "Bareilly": (28.3670, 79.4304),
+    "Moradabad": (28.8386, 78.7733),
+    "Rampur": (28.7983, 79.0250),
+    "Pilibhit": (28.6314, 79.8050),
+    "Shahjahanpur": (27.8814, 79.9080),
+    "Lucknow": (26.8467, 80.9462),
+    "Kanpur": (26.4499, 80.3319),
+    "Unnao": (26.5464, 80.4879),
+    "Sitapur": (27.5666, 80.6820),
+    "Barabanki": (26.9270, 81.1830),
+    "Varanasi": (25.3176, 82.9739),
+    "Gorakhpur": (26.7606, 83.3732),
+    "Azamgarh": (26.0685, 83.1836),
+    "Ballia": (25.7565, 84.1487),
+    "Jaunpur": (25.7479, 82.6825),
+    "Jhansi": (25.4484, 78.5685),
+    "Lalitpur": (24.6879, 78.4111),
+    "Chitrakoot": (25.2000, 80.8333),
+    "Banda": (25.4762, 80.3357),
+    "Hamirpur (UP)": (25.9550, 80.1500),
+
+    # Uttarakhand
+    "Dehradun": (30.3165, 78.0322),
+    "Haridwar": (29.9457, 78.1642),
+    "Pauri": (30.1462, 78.7803),
+    "Tehri": (30.3820, 78.4805),
+    "Chamoli": (30.4064, 79.3200),
+    "Uttarkashi": (30.7268, 78.4354),
+    "Rudraprayag": (30.2846, 78.9822),
+    "Haldwani": (29.2183, 79.5130),
+    "Almora": (29.5892, 79.6467),
+    "Udham Singh Nagar": (28.9700, 79.3980),
+    "Pithoragarh": (29.5828, 80.2181),
+    "Bageshwar": (29.8339, 79.7714),
+    "Champawat": (29.3358, 80.0937),
+
+    # West Bengal
+    "Darjeeling": (27.0410, 88.2663),
+    "Siliguri": (26.7271, 88.3953),
+    "Jalpaiguri": (26.5432, 88.7286),
+    "Cooch Behar": (26.3527, 89.4483),
+    "Alipurduar": (26.4864, 89.5273),
+    "Malda": (25.0079, 88.1417),
+    "Murshidabad": (24.0965, 88.2569),
+    "Uttar Dinajpur": (25.6167, 88.1167),
+    "Dakshin Dinajpur": (25.2167, 88.7667),
+    "Kolkata": (22.5726, 88.3639),
+    "Howrah": (22.5958, 88.2636),
+    "North 24 Parganas": (22.7167, 88.4667),
+    "South 24 Parganas": (22.5167, 88.3333),
+    "Bankura": (23.2324, 87.0708),
+    "Purulia": (23.3320, 86.3616),
+    "Bardhaman": (23.2324, 87.8615),
+    "Birbhum": (23.9018, 87.5347),
+    "Medinipur": (22.4256, 87.3200),
+    "Jhargram": (22.4500, 86.9833),
+
+    # Fallback for an unmapped city.
+    "Tenali": (16.2375, 80.6475),
+    "DEFAULT": (16.2375, 80.6475),
+}
+
+@app.get("/zones")
+def get_zones():
+    return {"zones": list(ZONE_MAPPING.keys())}
+
+# 🚀 ADD THIS NEW ENDPOINT
+@app.get("/cities")
+def get_all_cities():
+    all_cities = []
+    # Extract all cities from the ZONE_MAPPING dictionary
+    for city_list in ZONE_MAPPING.values():
+        all_cities.extend(city_list)
+    
+    # Remove duplicates and sort alphabetically for the frontend dropdown
+    sorted_cities = sorted(list(set(all_cities)))
+    return {"cities": sorted_cities}
+
 # WebSocket Endpoint (App ee link ki connect avthundi)
 @app.websocket("/ws/notifications/{partner_id}")
 async def websocket_endpoint(websocket: WebSocket, partner_id: int):
@@ -262,6 +827,25 @@ def get_current_user_token(token: str = Depends(oauth2_scheme)):
 @app.get("/")
 def read_root():
     return {"message": "Welcome to Tenali Gig Platform API! The backend is live."}
+
+# --- [v1.2-2] SUPER ADMIN AUDIT TRAIL LOGIC ---
+def log_manager_action(db: Session, manager_id: int, action_type: str, target_user_id: int, target_role: str):
+    log_entry = models.ManagerActionLog(
+        manager_id=manager_id,
+        action_type=action_type,
+        target_user_id=target_user_id,
+        target_role=target_role
+    )
+    db.add(log_entry)
+
+@app.get("/admin/audit-logs")
+def get_audit_logs(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+    
+    # Fetches the latest 100 actions taken by any manager across the platform
+    logs = db.query(models.ManagerActionLog).order_by(models.ManagerActionLog.id.desc()).limit(100).all()
+    return logs
 
 # Database Reset Endpoint (Fresh tables with new columns)
 @app.get("/reset-db")
@@ -316,9 +900,17 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
 
 @app.post("/partner/register")
 def register_partner(request: schemas.PartnerRegisterRequest, db: Session = Depends(get_db)):
-    # 1. Check if this phone number is already registered
-    existing_user = db.query(models.User).filter(models.User.phone == request.phone).first()
-    if existing_user:
+    # 1. Check if this phone number is already registered AS A PARTNER
+    #    🔥 FIX: Scoped by role == "PARTNER" to match the role-scoped lookup used by
+    #    /partner/send-otp and /partner/verify-otp. Previously this checked the phone
+    #    globally, so a number already registered under a different role (e.g. MERCHANT,
+    #    MANAGER) would block partner registration with a 400 here, then fail login with
+    #    a 404 because no PARTNER row existed for that phone — a dead-end for the user.
+    existing_partner = db.query(models.User).filter(
+        models.User.phone == request.phone,
+        models.User.role == "PARTNER"
+    ).first()
+    if existing_partner:
         raise HTTPException(status_code=400, detail="Phone number already registered. Please proceed to login.")
 
     # 2. Create the User row for the Partner
@@ -338,6 +930,113 @@ def register_partner(request: schemas.PartnerRegisterRequest, db: Session = Depe
         "user_id": new_user.id
     }
 
+# --- PARTNER OTP AUTHENTICATION ---
+# Temporary dictionary to store OTPs during development (Use Redis for production)
+mock_otp_store = {}
+
+@app.post("/partner/send-otp")
+def send_partner_otp(request: schemas.OTPRequest, db: Session = Depends(get_db)):
+    # 1. Check if user exists
+    user = db.query(models.User).filter(models.User.phone == request.phone, models.User.role == "PARTNER").first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Partner account not found. Please register first.")
+    
+    # 2. Generate a 4-digit OTP
+    otp_code = str(random.randint(1000, 9999))
+    
+    # 3. Store it temporarily (In production, use Redis with an expiration time)
+    mock_otp_store[request.phone] = otp_code
+    
+    # 4. Trigger WhatsApp API Here
+    print(f"📲 WHATSAPP MESSAGE SENT TO {request.phone}: 'Your Tenali Gig Partner OTP is {otp_code}'")
+    
+    return {"message": "OTP sent successfully via WhatsApp"}
+
+@app.post("/partner/verify-otp", response_model=schemas.Token)
+def verify_partner_otp(request: schemas.OTPVerify, db: Session = Depends(get_db)):
+    # 1. Verify the OTP matches
+    stored_otp = mock_otp_store.get(request.phone)
+    if not stored_otp or stored_otp != request.otp:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+        
+    # 2. Fetch the user
+    user = db.query(models.User).filter(models.User.phone == request.phone, models.User.role == "PARTNER").first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Partner account not found.")
+
+    # 3. Check training/activation status
+    training_status = False
+    partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user.id).first()
+    
+    if partner:
+        if partner.verification_status == "REJECTED":
+            raise HTTPException(status_code=403, detail="ACCOUNT_TERMINATED")
+        # 🔥 DELETED THE "HOLD" BLOCK SO THEY CAN LOG IN TO TAKE THE QUIZ
+        # if partner.verification_status == "HOLD":
+        #     raise HTTPException(status_code=403, detail="ACCOUNT_ON_HOLD")
+        training_status = partner.is_training_completed
+
+    # 4. Generate the JWT Access Token
+    access_token = auth.create_access_token(
+        data={"sub": str(user.id), "role": user.role, "training_completed": training_status}
+    )
+    
+    # Clear the OTP after successful login
+    del mock_otp_store[request.phone]
+    
+    return {"access_token": access_token, "token_type": "bearer"}
+
+# --- 🚀 [v1.2-Bug-3] MERCHANT OTP AUTHENTICATION GATEWAY ---
+
+@app.post("/merchant/send-otp")
+def send_merchant_otp(request: schemas.OTPRequest, db: Session = Depends(get_db)):
+    # 1. Gatekeeper: Verify the City Manager actually invited this number
+    user = db.query(models.User).filter(models.User.phone == request.phone, models.User.role == "MERCHANT").first()
+    if not user:
+        raise HTTPException(
+            status_code=404, 
+            detail="Merchant account not found. Please contact your local City Manager for an invite link."
+        )
+    
+    # 2. Generate and store the 4-digit OTP
+    otp_code = str(random.randint(1000, 9999))
+    mock_otp_store[request.phone] = otp_code
+    
+    # 3. Trigger WhatsApp API
+    print(f"🏪 WHATSAPP MESSAGE SENT TO {request.phone}: 'Your Tenali Gig Merchant Login OTP is {otp_code}'")
+    
+    return {"message": "OTP sent successfully via WhatsApp"}
+
+@app.post("/merchant/verify-otp", response_model=schemas.Token)
+def verify_merchant_otp(request: schemas.OTPVerify, db: Session = Depends(get_db)):
+    # 1. Check OTP validity
+    stored_otp = mock_otp_store.get(request.phone)
+    if not stored_otp or stored_otp != request.otp:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
+        
+    # 2. Fetch the pre-authorized user
+    user = db.query(models.User).filter(models.User.phone == request.phone, models.User.role == "MERCHANT").first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Merchant account not found.")
+
+    # 3. Security Check: Are they suspended or terminated?
+    merchant = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == user.id).first()
+    if merchant:
+        if merchant.verification_status == "REJECTED":
+            raise HTTPException(status_code=403, detail="ACCOUNT_TERMINATED: Your access has been revoked.")
+        if merchant.verification_status == "HOLD":
+            raise HTTPException(status_code=403, detail="ACCOUNT_ON_HOLD: Please clear your dues or contact your City Manager.")
+
+    # 4. Generate the secure JWT token
+    access_token = auth.create_access_token(
+        data={"sub": str(user.id), "role": user.role}
+    )
+    
+    # Clean up the OTP
+    del mock_otp_store[request.phone]
+    
+    return {"access_token": access_token, "token_type": "bearer"}
+
 # Create User API Endpoint
 @app.post("/users/", response_model=schemas.UserResponse)
 def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
@@ -346,15 +1045,6 @@ def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
     db.add(db_user)
     db.commit()
     db.refresh(db_user)
-    return db_user
-
-
-@app.get("/users/{user_id}", response_model=schemas.UserResponse)
-def get_user(user_id: int, db: Session = Depends(get_db)):
-    db_user = db.query(models.User).filter(models.User.id == user_id).first()
-    if db_user is None:
-        raise HTTPException(status_code=404, detail="User not found")
-        
     return db_user
 
 @app.get("/users/me", response_model=schemas.UserResponse)
@@ -367,6 +1057,78 @@ def get_current_user_info(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return user
+
+@app.get("/users/{user_id}", response_model=schemas.UserResponse)
+def get_user(user_id: int, db: Session = Depends(get_db)):
+    db_user = db.query(models.User).filter(models.User.id == user_id).first()
+    if db_user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+        
+    return db_user
+
+# --- 🚀 [v1.4-4] SMART ACCOUNT DELETION (FINANCIAL GATEKEEPER) ---
+@app.post("/users/delete-account")
+def delete_user_account(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    user_id = int(current_user.get("sub"))
+    role = current_user.get("role")
+    
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if role == "PARTNER":
+        profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
+        if profile:
+            # 1. The Financial Gatekeeper
+            balance = float(profile.wallet_balance)
+            if balance < 0:
+                raise HTTPException(
+                    status_code=402, 
+                    detail=f"Please clear your pending dues of ₹{abs(balance)} before closing your account."
+                )
+            if balance > 0:
+                raise HTTPException(
+                    status_code=400, 
+                    detail=f"Please withdraw your wallet balance of ₹{balance} before deleting your account."
+                )
+            
+            # 2. Soft Delete & Data Scrambling
+            profile.verification_status = "DELETED"
+            profile.is_online = False
+            profile.full_name = "Deleted Partner"
+            profile.email = "deleted@tenaligig.com"
+            profile.mobile = "0000000000"
+            profile.aadhaar_no = "000000000000"
+            profile.bank_account_no = None
+            profile.ifsc_code = None
+            profile.upi_id = None
+            profile.selfie_image = None
+            profile.aadhaar_front_image = None
+            profile.aadhaar_back_image = None
+
+    elif role == "MERCHANT":
+        profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == user_id).first()
+        if profile:
+            # Soft Delete & Data Scrambling
+            profile.is_active = False
+            profile.verification_status = "DELETED"
+            profile.owner_name = "Deleted Merchant"
+            profile.business_name = "Deleted Business"
+            profile.email = "deleted@tenaligig.com"
+            profile.mobile = "0000000000"
+            profile.aadhaar_no = "000000000000"
+            profile.bank_account_no = None
+            profile.ifsc_code = None
+            profile.upi_id = None
+            profile.selfie_image = None
+            profile.aadhaar_front_image = None
+            profile.aadhaar_back_image = None
+
+    # Scramble the base user login phone to prevent reuse issues while keeping the row
+    user.phone = f"DEL_{user.id}_{int(datetime.utcnow().timestamp())}"
+    
+    db.commit()
+    return {"message": "Account successfully deleted. Your financial records have been securely archived."}
 
 # --- RAPIDO STYLE INSTANT DISPATCH RADAR ---
 async def dispatch_shift_notifications(
@@ -381,21 +1143,28 @@ async def dispatch_shift_notifications(
     db = SessionLocal()
     try:
         # 1. Scan for ALL online partners in the city
-        partners = db.query(models.PartnerProfile).filter(models.PartnerProfile.is_online == True).all()
+        partners = db.query(models.PartnerProfile).filter(
+            models.PartnerProfile.is_online == True,
+            models.PartnerProfile.wallet_balance >= -100.00 # 🛑 NEGATIVE BALANCE BLOCKER
+        ).all()
         for p in partners:
             # 2. Campus Logic: If it's a student gig, block non-students
             if is_campus_only:
                 if not p.is_student or p.college_name != target_college:
                     continue
-            # 3. 🚨 TIER 2 SKILL LOCK: If it's a skilled gig (like Biryani Chef),
-            # check if the partner actually has that skill!
+            
+            # 3. TIER 2 SKILL LOCK
             if is_tier_2:
                 if not p.skills or role_category not in p.skills:
-                    continue # Skip this partner, they don't have the skill
-            # 4. 📍 THE 5KM RADAR PING
+                    continue 
+            
+            # 4. 📍 THE RADAR PING
             dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat or 0), float(p.lng or 0))
-            if dist <= 5.0:
+
+            # 🔥 FIX: The 7km geofence is back! No more global broadcasting.
+            if dist <= 7.0:
                 message = {
+                    "type": "NEW_SOS",
                     "title": f"🚨 INSTANT GIG: {role_category}!",
                     "shift_id": shift_id,
                     "distance": round(dist, 2),
@@ -414,6 +1183,18 @@ def create_shift(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
+    # --- 🛑 20-MINUTE GEOFENCE TRAVEL TIME RULE ---
+    # Ensure the start time is at least 20 minutes in the future
+    now = datetime.utcnow()
+    time_diff = shift.start_time.replace(tzinfo=None) - now
+
+    if time_diff < timedelta(minutes=20):
+        raise HTTPException(
+            status_code=400,
+            detail="Too soon! Please schedule the job at least 20 minutes from now to give the Partner time to travel to your location."
+        )
+    # ---------------------------------------------
+
     # Merchant eh zone vadu ani theluskoni, aa shift ki same zone istham
     merchant = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
     merchant_zone = merchant.zone if merchant else "TENALI"
@@ -433,9 +1214,13 @@ def create_shift(
     db.commit()
     db.refresh(db_shift)
 
-    # Ivi kotha coordinates (Partner vi, merchant vi same isthunnam)
-    merchant_lat = 16.4419
-    merchant_lng = 80.6225
+    # Pull the merchant's actual live GPS from their profile.
+    merchant_profile = db.query(models.MerchantProfile).filter(
+        models.MerchantProfile.user_id == shift.merchant_id
+    ).first()
+
+    merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
+    merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
 
     # 🚀 TIER 1 VS TIER 2 DETECTOR
     TIER_1_ROLES = [
@@ -462,16 +1247,54 @@ def create_shift(
 
     return db_shift
 
-# Get all shifts
+# Get all shifts (LOCKED TO PARTNER'S CITY)
 @app.get("/shifts/")
-def get_all_shifts(db: Session = Depends(get_db)):
-    # Latest post chesina shift first ravadaniki descending order lo thesthundi
-    shifts = db.query(models.Shift).order_by(models.Shift.id.desc()).all()
+def get_all_shifts(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    user_id = int(current_user.get("sub"))
+
+    # 1. Find the exact city of the Partner looking at the Job Board
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user or not user.city:
+        return []
+
+    # 🛑 NEGATIVE BALANCE BLOCKER
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
+    if partner_profile and float(partner_profile.wallet_balance) < -100.00:
+        # If they are blocked, return a special error code so the frontend can show the "Recharge" screen
+        raise HTTPException(
+            status_code=402, # 402 Payment Required
+            detail="Low Balance! Please recharge your wallet to view and accept jobs."
+        )
+
+    partner_city = user.city
+
+    # 2. Find all local Merchants registered in that exact same city
+    local_merchants = db.query(models.User.id).filter(
+        models.User.role == "MERCHANT",
+        models.User.city == partner_city
+    ).all()
+    local_merchant_ids = [merchant[0] for merchant in local_merchants]
+
+    # If there are no merchants in this city yet, return an empty job board
+    if not local_merchant_ids:
+        return []
+
+    # 3. Fetch only open shifts posted by those local merchants
+    shifts = db.query(models.Shift).filter(
+        models.Shift.merchant_id.in_(local_merchant_ids),
+        models.Shift.status == "OPEN"
+    ).order_by(models.Shift.id.desc()).all()
+
     return shifts
 
 # Partner gig accept chesinappudu hit ayye route (WITH STRICT VALIDATION)
+# --- 🚀 [v1.2-1] RAPIDO "FASTEST FINGER FIRST" DB LOCK ---
 @app.post("/shifts/{shift_id}/accept")
-def accept_shift(shift_id: int, partner_id: int, db: Session = Depends(get_db)):
+def accept_shift(shift_id: int, partner_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    # 1. Ensure the partner doesn't already have an active gig
     active_shift = db.query(models.Shift).filter(
         models.Shift.partner_id == partner_id,
         models.Shift.status.in_(["ACCEPTED", "IN_PROGRESS"])
@@ -480,31 +1303,44 @@ def accept_shift(shift_id: int, partner_id: int, db: Session = Depends(get_db)):
     if active_shift:
         raise HTTPException(status_code=400, detail="You already have an active gig!")
 
-    shift = db.query(models.Shift).filter(models.Shift.id == shift_id).first()
+    # 2. 🔒 THE ROW LOCK: with_for_update() prevents race conditions!
+    # If two partners hit this exact line simultaneously, the database forces 
+    # one to wait until the first transaction finishes.
+    shift = db.query(models.Shift).filter(
+        models.Shift.id == shift_id
+    ).with_for_update().first()
+
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found")
+        
+    # 3. Double-check the status after acquiring the lock
     if shift.status != "OPEN":
+        # The gig was snagged by whoever got the lock first
         raise HTTPException(status_code=400, detail="Too late! Shift is already accepted by someone else.")
 
+    # 4. Lock the gig to the winning Partner
     shift.status = "ACCEPTED"
     shift.partner_id = partner_id
 
-    # 🚀 GENERATE THE RAPIDO OTP
+    # 5. Generate the Check-In PIN
     otp_code = str(random.randint(1000, 9999))
 
-    # Create the booking record for Check-in / Check-out tracking.
     booking = models.ShiftBooking(
         shift_id=shift.id,
         partner_id=partner_id,
-        start_otp=otp_code, # <-- Save OTP to database
+        start_otp=otp_code, 
         payout_status="PENDING"
     )
     db.add(booking)
+    
+    # 6. Commit releases the padlock so the DB can process the next request
     db.commit()
     db.refresh(booking)
     
+    # 7. Broadcast to all remaining online partners that the gig is gone
+    background_tasks.add_task(broadcast_shift_taken, shift.id)
+    
     return {"message": "Shift successfully accepted", "shift_id": shift.id, "booking_id": booking.id}
-
 # --- CREATE OR UPDATE PARTNER PROFILE API ---
 @app.post("/partner/profile/", response_model=schemas.PartnerProfileResponse)
 def create_or_update_partner_profile(
@@ -565,6 +1401,32 @@ def create_or_update_partner_profile(
     db.commit()
     db.refresh(db_profile)
     return db_profile
+
+@app.patch("/partner/status")
+def update_partner_status(
+    status_data: schemas.PartnerStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    # 🔥 FIX: Added .upper() to handle lower-case test accounts seamlessly
+    if str(current_user.get("role")).upper() != "PARTNER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(
+        models.PartnerProfile.user_id == partner_id
+    ).first()
+
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+
+    profile.is_online = status_data.is_online
+    if status_data.lat is not None and status_data.lng is not None:
+        profile.lat = status_data.lat
+        profile.lng = status_data.lng
+
+    db.commit()
+    return {"message": "Status updated", "is_online": profile.is_online}
 
     # --- PARTNER PHASE 2 ACTIVATION ---
 @app.patch("/partner/profile/activate")
@@ -629,13 +1491,35 @@ def create_or_update_manager_profile(
 def create_or_update_merchant_profile(
     profile: schemas.MerchantProfileCreate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user_token)
+    current_user: dict = Depends(get_current_user_token)
 ):
-    # Security Check: Only Merchants can use this endpoint
+    # Security check: only merchants can use this endpoint.
     if current_user.get("role") != "MERCHANT":
         raise HTTPException(status_code=403, detail="Only Merchants can create this profile.")
 
     merchant_id = int(current_user.get("sub"))
+    merchant_user = db.query(models.User).filter(models.User.id == merchant_id).first()
+    assigned_city = merchant_user.city if merchant_user and merchant_user.city else "Tenali"
+
+    city_coords = CITY_COORDINATES.get(assigned_city, CITY_COORDINATES["DEFAULT"])
+    distance = calculate_distance(
+        profile.lat,
+        profile.lng,
+        city_coords[0],
+        city_coords[1],
+    )
+
+    # 🔥 Temporarily changed from 15.0 to 5000.0 for local testing
+    if distance > 5000.0:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Registration Blocked: You are {round(distance, 2)}km away. "
+                f"You must be physically present inside {assigned_city} "
+                "to activate your merchant account."
+            ),
+        )
+
     db_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
 
     if db_profile:
@@ -706,7 +1590,7 @@ def get_business_types(db: Session = Depends(get_db)):
     types = db.query(models.MerchantProfile.business_type).distinct().all()
     
     # We provide a default list just in case the database is empty on day 1
-    default_types = ["RESTAURANT", "CLOUD KITCHEN", "SHOPPING MALL", "RETAIL SHOP", "CSC / MEE SEVA", "DAIRY"]
+    default_types = ["RESTAURANT", "CLOUD KITCHEN", "SHOPPING MALL", "RETAIL SHOP", "CSC / MEE SEVA", "GROCERY STORE", "PHARMACY", "HOSPITAL", "SCHOOL", "COLLEGE", "EVENT VENUE", "WAREHOUSE", "FACTORY"]
     
     # Merge defaults with anything new the Managers have typed in
     db_types = [t[0] for t in types if t[0]]
@@ -760,13 +1644,50 @@ def calculate_distance(lat1, lon1, lat2, lon2):
     c = 2 * math.asin(math.sqrt(a))
     return R * c
 
+# --- 🚀 [v1.4-5] ASYNC NOTIFICATION ENGINE ---
+
+async def send_sms_notification(phone: str, message: str):
+    """
+    Placeholder for Twilio / SMS Gateway.
+    In production, this will fire the actual SMS.
+    """
+    try:
+        # NOTE: Uncomment and add credentials when Twilio SMS is live
+        # client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        # message = client.messages.create(
+        #     body=message,
+        #     from_=TWILIO_PHONE_NUMBER,
+        #     to=f"+91{phone}"
+        # )
+        print(f"✉️ [SMS TO {phone}]: {message}")
+    except Exception as e:
+        print(f"Failed to send SMS to {phone}: {e}")
+
+async def send_status_update_alert(phone: str, role: str, status: str, notes: str = None):
+    """
+    Generates the appropriate message based on the user's new status.
+    """
+    if status == "APPROVED":
+        msg = f"Great news! Your Tenali Gig {role} profile has been APPROVED. You can now access your dashboard."
+    elif status == "REJECTED":
+        msg = f"Update from Tenali Gig: Your {role} application was not approved. Please contact support for more details."
+    elif status == "HOLD":
+        msg = f"Alert: Your Tenali Gig {role} account has been temporarily SUSPENDED. Please check your app."
+    elif status == "REQUIRES_CORRECTION":
+        msg = f"Action Required: Your Tenali Gig {role} profile needs a fix. Note: {notes}. Please open the app to re-upload your documents."
+    else:
+        return # Do nothing for standard pending
+
+    # Fire the SMS
+    await send_sms_notification(phone, msg)
+
 @app.get("/find-nearby-partners/")
 def find_nearby_partners(shop_lat: float, shop_lng: float, db: Session = Depends(get_db)):
     partners = db.query(models.PartnerProfile).filter(models.PartnerProfile.is_online == True).all()
     nearby_list = []
     for p in partners:
         dist = calculate_distance(shop_lat, shop_lng, float(p.lat), float(p.lng))
-        if dist <= 20.0:
+        if dist <= 7.0:  # 7 km radius
             nearby_list.append({"partner_id": p.user_id, "name": p.full_name, "distance": round(dist, 2)})
     return {"nearby_partners": nearby_list}
 
@@ -902,58 +1823,145 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
     return result
 
 
-# 1. Check-In API Endpoint
+# 1. 🔒 SECURE Check-In API Endpoint (MERCHANT ONLY)
+# 1. 🔒 SECURE Geofenced Check-In API Endpoint (MERCHANT ONLY)
 @app.post("/bookings/{booking_id}/check-in")
-def check_in_shift(booking_id: int, otp: str, db: Session = Depends(get_db)):
-    # Booking unna ledha check cheyadam
+def check_in_shift(
+    booking_id: int, 
+    otp: str, 
+    lat: float, # 🚀 NEW: Live GPS Latitude
+    lng: float, # 🚀 NEW: Live GPS Longitude
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token) # <-- SECURITY GATE
+):
+    # Enforce Merchant-only access
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only Merchants can check-in partners.")
+
+    merchant_id = int(current_user.get("sub"))
+    
     booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
+
+    # Ensure this Merchant actually owns this shift
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if shift.merchant_id != merchant_id:
+        raise HTTPException(status_code=403, detail="You do not own this shift.")
         
     if booking.check_in_time:
         raise HTTPException(status_code=400, detail="Already checked in!")
 
-    # 🔒 THE SECURE HANDSHAKE
+    # 🔒 THE SECURE HANDSHAKE (OTP)
     if booking.start_otp != otp:
-        raise HTTPException(status_code=400, detail="Invalid OTP! Please ask the partner for the correct 4-digit code.")
+        raise HTTPException(status_code=400, detail="Invalid OTP! Please check the 4-digit code on the Partner's screen.")
 
-    booking.check_in_time = datetime.utcnow()
+    # 📍 THE GEOFENCE LOCK (200 METERS)
+    merchant_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+    if not merchant_profile or not merchant_profile.lat or not merchant_profile.lng:
+        raise HTTPException(status_code=400, detail="Merchant shop location is missing. Please contact support.")
 
-    # Change the main shift status to "IN PROGRESS" so the Merchant dashboard updates
-    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
-    if shift:
-        shift.status = "IN_PROGRESS"
+    # Calculate distance between the live device and the registered shop
+    distance_km = calculate_distance(lat, lng, float(merchant_profile.lat), float(merchant_profile.lng))
+    
+    if distance_km > 0.2:  # 0.2 km = 200 meters
+        distance_meters = int(distance_km * 1000)
+        raise HTTPException(
+            status_code=403, 
+            detail=f"Geofence Alert: You are {distance_meters} meters away. You must be physically inside the store to check in!"
+        )
+
+    # Mark the actual check-in time
+    actual_check_in = datetime.utcnow()
+    booking.check_in_time = actual_check_in
+    shift.status = "IN_PROGRESS"
+
+    # --- 🛑 AUTO-PENALTY LATE DEDUCTION CALCULATION ---
+    scheduled_start = shift.start_time.replace(tzinfo=None)
+
+    if actual_check_in > scheduled_start:
+        late_duration = actual_check_in - scheduled_start
+        late_minutes = int(late_duration.total_seconds() / 60)
+
+        # Give a 5-minute grace period for traffic/parking
+        if late_minutes > 5:
+            scheduled_duration_minutes = int((shift.end_time.replace(tzinfo=None) - scheduled_start).total_seconds() / 60)
+
+            if scheduled_duration_minutes > 0:
+                per_minute_rate = float(shift.pay_rate) / scheduled_duration_minutes
+                penalty = late_minutes * per_minute_rate
+                
+                new_pay = max(float(shift.pay_rate) - penalty, 0.0)
+                shift.pay_rate = new_pay
+                print(f"⚠️ PENALTY APPLIED: Partner was {late_minutes} mins late. Pay slashed by ₹{round(penalty, 2)}.")
+    # ----------------------------------------------------
 
     db.commit()
     db.refresh(booking)
-    return {"message": "OTP Verified! Shift started successfully.", "check_in_time": booking.check_in_time}
+    return {"message": "OTP & GPS Verified! Shift started successfully.", "check_in_time": booking.check_in_time}
 
-# 2. Check-Out & Payout API Endpoint
+
+# 2. 🔒 SECURE Check-Out & Escrow Payout API Endpoint (MERCHANT ONLY)
 @app.post("/bookings/{booking_id}/check-out")
-def check_out_shift(booking_id: int, payment_mode: str = "CASH", db: Session = Depends(get_db)):
+def check_out_shift(
+    booking_id: int, 
+    payment_mode: str = "CASH", 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token) # <-- SECURITY GATE
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only Merchants can end a shift.")
+
+    merchant_id = int(current_user.get("sub"))
     booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-        
-    if not booking.check_in_time:
-        raise HTTPException(status_code=400, detail="Cannot check out without checking in first!")
-        
+    
+    if not booking or not booking.check_in_time:
+        raise HTTPException(status_code=400, detail="Invalid booking or not checked in.")
     if booking.check_out_time:
         raise HTTPException(status_code=400, detail="Already checked out!")
+
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if shift.merchant_id != merchant_id:
+        raise HTTPException(status_code=403, detail="You do not own this shift.")
         
     booking.check_out_time = datetime.utcnow()
     booking.payout_status = "COMPLETED"
-    
-    # Calculate payout with 0% platform fee
-    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
-
-    # 🐛 THE BUG FIX: Actually tell the Shift table the job is over!
     shift.status = "COMPLETED"
 
+    # --- 💰 ESCROW FINANCIAL CALCULATION ---
     total_pay = float(shift.pay_rate)
-    commission = round(total_pay * PLATFORM_COMMISSION_RATE, 2)
+    commission = round(total_pay * PLATFORM_COMMISSION_RATE, 2) 
     partner_amt = total_pay - commission
-    
+
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+
+    # LOGIC 1: CASH PAYMENT
+    if payment_mode == "CASH":
+        # Merchant pays Partner physical cash. Platform silently deducts commission from Partner Wallet.
+        if commission > 0 and partner_profile:
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) - commission
+            wallet_ledger = models.WalletTransaction(
+                partner_id=booking.partner_id,
+                amount=-commission, 
+                transaction_type="COMMISSION_FEE",
+                description=f"Platform fee for Shift #{shift.id} (Cash gig)"
+            )
+            db.add(wallet_ledger)
+
+    # LOGIC 2: UPI ESCROW PAYMENT
+    elif payment_mode == "UPI":
+        # Merchant pays Platform via UPI. Platform takes cut, adds remainder to Partner Wallet.
+        if partner_profile:
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) + partner_amt
+            wallet_ledger = models.WalletTransaction(
+                partner_id=booking.partner_id,
+                amount=partner_amt, 
+                transaction_type="GIG_PAYOUT",
+                description=f"Payout for Shift #{shift.id} (UPI Escrow)"
+            )
+            db.add(wallet_ledger)
+
+    # Record the master transaction
     db_transaction = models.Transaction(
         booking_id=booking.id,
         total_amount=total_pay,
@@ -961,8 +1969,8 @@ def check_out_shift(booking_id: int, payment_mode: str = "CASH", db: Session = D
         partner_payout=partner_amt,
         utr_no=f"{payment_mode}_" + str(int(datetime.utcnow().timestamp()))
     )
-    
     db.add(db_transaction)
+
     db.commit()
     db.refresh(booking)
     
@@ -973,6 +1981,44 @@ def check_out_shift(booking_id: int, payment_mode: str = "CASH", db: Session = D
         "partner_payout": partner_amt,
         "payout_status": booking.payout_status
     }
+
+# --- 🚀 [v1.1-5] POST-GIG RATING ENDPOINT ---
+@app.post("/bookings/{booking_id}/rate")
+def rate_completed_gig(
+    booking_id: int, 
+    rating: int, 
+    feedback: str = "",
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only merchants can rate completed shifts.")
+        
+    if not (1 <= rating <= 5):
+        raise HTTPException(status_code=400, detail="Rating must be between 1 and 5 stars.")
+
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking or booking.payout_status != "COMPLETED":
+        raise HTTPException(status_code=400, detail="Can only rate completed gigs.")
+
+    # Save the rating to the booking or a dedicated rating table
+    booking.rating = rating
+    booking.feedback = feedback
+    
+    # Update Partner's overall rating average
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+    if partner_profile:
+        current_total = getattr(partner_profile, 'total_ratings_sum', 0.0) or float(partner_profile.rating or 5.0) * max(getattr(partner_profile, 'rating_count', 1), 1)
+        current_count = getattr(partner_profile, 'rating_count', 1)
+        
+        new_count = current_count + 1
+        new_sum = current_total + rating
+        partner_profile.rating = round(new_sum / new_count, 2)
+        partner_profile.rating_count = new_count
+        partner_profile.total_ratings_sum = new_sum
+
+    db.commit()
+    return {"message": "Rating submitted successfully. Thank you!"}
 
 # --- EARNINGS & WALLET API ---
 @app.get("/earnings/", response_model=schemas.EarningsResponse)
@@ -1006,36 +2052,139 @@ def get_partner_earnings(
         "total_earnings": float(total_amount) if total_amount else 0.0
     }
 
-# --- MANAGER DASHBOARD API ---
-@app.get("/manager/dashboard-data")
-def get_manager_data(phone: str, db: Session = Depends(get_db)):
-    # 1. Mundu manager evaro, vadi zone ento kanukkuntam
-    manager = db.query(models.User).filter(models.User.phone == phone).first()
+@app.get("/partner/wallet")
+def get_partner_wallet(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Only Partners can view their wallet.")
+
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+
+    if not profile:
+        raise HTTPException(status_code=404, detail="Partner profile not found.")
+
+    # Fetch ledger history (latest 20 transactions)
+    transactions = db.query(models.WalletTransaction).filter(
+        models.WalletTransaction.partner_id == partner_id
+    ).order_by(models.WalletTransaction.id.desc()).limit(20).all()
+
+    history = []
+    for t in transactions:
+        history.append({
+            "id": t.id,
+            "amount": float(t.amount),
+            "type": t.transaction_type,
+            "description": t.description,
+            "date": t.created_at.strftime("%d %b %Y, %I:%M %p") if t.created_at else "Unknown"
+        })
+
+    return {
+        "wallet_balance": float(profile.wallet_balance),
+        "transactions": history
+    }
+
+# --- 🚀 [v1.2-5] PARTNER WALLET RECHARGE GATEWAY ---
+@app.post("/partner/wallet/recharge")
+def recharge_partner_wallet(
+    amount: float,
+    payment_ref: str, # e.g., 'UPI_TXN_987654321'
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Only Partners can recharge their wallets.")
+        
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Recharge amount must be greater than zero.")
+
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
     
-    if not manager or manager.role != "MANAGER":
-        raise HTTPException(status_code=403, detail="Access Denied! Only Managers allowed.")
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+
+    # Add the funds to their wallet
+    profile.wallet_balance = float(profile.wallet_balance) + amount
+
+    # Log the successful UPI recharge into the ledger
+    wallet_ledger = models.WalletTransaction(
+        partner_id=partner_id,
+        amount=amount, 
+        transaction_type="RECHARGE",
+        description=f"Wallet top-up via UPI (Ref: {payment_ref})"
+    )
+    db.add(wallet_ledger)
     
-    manager_zone = manager.zone
-    
-    # 2. Aa zone lo unna total merchants and partners ni count chestham
-    merchants_count = db.query(models.User).filter(
-        models.User.role == "MERCHANT", 
-        models.User.zone == manager_zone
-    ).count()
-    
-    partners_count = db.query(models.User).filter(
-        models.User.role == "PARTNER", 
-        models.User.zone == manager_zone
-    ).count()
-    
-    # 3. Aa zone lo unna shifts anni thestham
-    shifts = db.query(models.Shift).filter(models.Shift.zone == manager_zone).order_by(models.Shift.id.desc()).all()
+    db.commit()
     
     return {
-        "zone": manager_zone,
+        "message": f"Successfully recharged ₹{amount}. Your new balance is ₹{profile.wallet_balance}.",
+        "new_balance": float(profile.wallet_balance)
+    }
+
+# --- 🚀 PENALTY BOX: AUTO-HEALING ENDPOINT ---
+@app.post("/partner/heal")
+def heal_partner_account(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if str(current_user.get("role")).upper() != "PARTNER":
+        raise HTTPException(status_code=403, detail="Not authorized")
+        
+    partner_id = int(current_user.get("sub"))
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+        
+    if profile.verification_status == "HOLD":
+        # 1. Restore the account
+        profile.verification_status = "APPROVED"
+        
+        # 2. Reset their strikes for the day!
+        # We rename today's cancellations so the counting engine ignores them.
+        cancelled_gigs = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.partner_id == partner_id,
+            models.ShiftBooking.payout_status == "CANCELLED_BY_PARTNER"
+        ).all()
+        
+        for gig in cancelled_gigs:
+            gig.payout_status = "HEALED_CANCELLATION"
+            
+        db.commit()
+        return {"message": "Quiz passed! Account fully restored."}
+        
+    return {"message": "Account is already active."}
+
+# --- MANAGER DASHBOARD API ---
+@app.get("/manager/dashboard-data")
+def get_manager_data(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Access Denied! Only Managers allowed.")
+    
+    manager_id = int(current_user.get("sub"))
+    manager = db.query(models.User).filter(models.User.id == manager_id).first()
+    
+    manager_city = manager.city if manager.city else "TENALI"
+    
+    merchants_count = db.query(models.User).filter(models.User.role == "MERCHANT", models.User.city == manager_city).count()
+    partners_count = db.query(models.User).filter(models.User.role == "PARTNER", models.User.city == manager_city).count()
+    
+    # 📡 Calculate who is actively on the radar
+    online_partners = db.query(models.PartnerProfile).filter(
+        models.PartnerProfile.city == manager_city,
+        models.PartnerProfile.is_online == True
+    ).count()
+    
+    # Fetch Shifts
+    shifts = db.query(models.Shift).filter(models.Shift.zone == manager.zone).order_by(models.Shift.id.desc()).all()
+    
+    return {
+        "city": manager_city,
         "stats": {
             "total_merchants": merchants_count,
             "total_partners": partners_count,
+            "online_partners": online_partners,
             "total_shifts": len(shifts)
         },
         "shifts": shifts
@@ -1094,6 +2243,7 @@ def get_pending_zonal_managers(
 def verify_zonal_manager(
     manager_id: int, 
     request: schemas.VerifyRequest,
+    background_tasks: BackgroundTasks, # 🚀 NEW
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
@@ -1101,34 +2251,53 @@ def verify_zonal_manager(
         raise HTTPException(status_code=403, detail="Super Admin access required.")
 
     manager = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == manager_id).first()
-    if not manager:
+    manager_user = db.query(models.User).filter(models.User.id == manager_id).first() # Fetch phone
+
+    if not manager or not manager_user:
         raise HTTPException(status_code=404, detail="Zonal Manager profile not found.")
 
     manager.verification_status = request.status
 
-    # Save the hold time, or clear it if approved/rejected.
     if request.status == "HOLD":
         manager.hold_until = request.hold_until
+        manager.correction_notes = None
+    elif request.status == "REQUIRES_CORRECTION":
+        manager.correction_notes = request.correction_notes
+        manager.hold_until = None
     else:
         manager.hold_until = None
+        manager.correction_notes = None
 
     db.commit()
+
+    # 🚀 Fire Async Notification
+    background_tasks.add_task(
+        send_status_update_alert, 
+        manager_user.phone, 
+        "Zonal Manager", 
+        request.status, 
+        request.correction_notes
+    )
+
     return {"message": f"Zonal Manager {manager_id} has been successfully updated to {request.status}."}
 
-# --- ADMIN ROUTE: SEARCH ZONAL MANAGER BY ZONE ---
+# --- ADMIN ROUTE: SEARCH ZONAL MANAGER BY ZONE OR PHONE ---
 @app.get("/admin/search-zone")
 def search_zone_manager(
     query: str,
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Gatekeeper: Only Super Admin
-    if current_user.get("role") != "ADMIN":
+    # Standardize casing to prevent 403 drops
+    if str(current_user.get("role")).upper() != "ADMIN":
         raise HTTPException(status_code=403, detail="Super Admin access required.")
         
     zonal_managers = db.query(models.User).filter(
         models.User.role == "ZONAL_MANAGER",
-        models.User.zone.ilike(f"%{query}%")
+        or_(
+            models.User.zone.ilike(f"%{query}%"),
+            models.User.phone.ilike(f"%{query}%")
+        )
     ).all()
     
     if not zonal_managers:
@@ -1145,6 +2314,12 @@ def search_zone_manager(
                 "assigned_zone": zm.zone,
                 "full_name": getattr(profile, "full_name", "Unknown Name"),
                 "verification_status": getattr(profile, "verification_status", "PENDING"),
+                # 🚀 NEW HR FIELDS
+                "gender": getattr(profile, "gender", None),
+                "education_qualification": getattr(profile, "education_qualification", None),
+                "education_certificate_image": getattr(profile, "education_certificate_image", None),
+                "current_address": getattr(profile, "current_address", None),
+                # EXISTING FIELDS
                 "selfie_image": getattr(profile, "selfie_image", None),
                 "bank_account": getattr(profile, "bank_account", None),
                 "ifsc_code": getattr(profile, "ifsc_code", None),
@@ -1160,31 +2335,40 @@ def search_city_manager(
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Gatekeeper: Only Super Admin
-    if current_user.get("role") != "ADMIN":
+    if str(current_user.get("role")).upper() != "ADMIN":
         raise HTTPException(status_code=403, detail="Super Admin access required.")
         
-    # Search User table for City Managers where the zone contains the query string
+    # 🚀 TG-202: Powerful Multi-Column Search
     city_managers = db.query(models.User).filter(
         models.User.role == "MANAGER",
-        models.User.zone.ilike(f"%{query}%")
+        or_(
+            models.User.zone.ilike(f"%{query}%"),
+            models.User.city.ilike(f"%{query}%"),
+            models.User.phone.ilike(f"%{query}%")
+        )
     ).all()
     
     if not city_managers:
-        raise HTTPException(status_code=404, detail="No City Manager found for this region.")
+        raise HTTPException(status_code=404, detail="No City Manager found for this search.")
         
     results = []
     for cm in city_managers:
-        # Fetch from the ManagerProfile table instead!
         profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == cm.id).first()
         if profile:
             results.append({
                 "user_id": cm.id,
-                "role_label": "CITY MANAGER", # 🔥 This tells the frontend what badge to show
+                "role_label": "CITY MANAGER", 
                 "phone": cm.phone,
                 "assigned_zone": cm.zone,
+                "city": cm.city, # <-- Passing City to the UI
                 "full_name": getattr(profile, "full_name", "Unknown Name"),
                 "verification_status": getattr(profile, "verification_status", "PENDING"),
+                # 🚀 NEW HR FIELDS
+                "gender": getattr(profile, "gender", None),
+                "education_qualification": getattr(profile, "education_qualification", None),
+                "education_certificate_image": getattr(profile, "education_certificate_image", None),
+                "current_address": getattr(profile, "current_address", None),
+                # EXISTING FIELDS
                 "selfie_image": getattr(profile, "selfie_image", None),
                 "bank_account": getattr(profile, "bank_account", None),
                 "ifsc_code": getattr(profile, "ifsc_code", None),
@@ -1197,6 +2381,7 @@ def search_city_manager(
 def admin_verify_city_manager(
     manager_id: int, 
     request: schemas.VerifyRequest,
+    background_tasks: BackgroundTasks, # 🚀 NEW
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
@@ -1204,18 +2389,34 @@ def admin_verify_city_manager(
         raise HTTPException(status_code=403, detail="Super Admin access required.")
 
     manager = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == manager_id).first()
-    if not manager:
+    manager_user = db.query(models.User).filter(models.User.id == manager_id).first() # Fetch phone
+
+    if not manager or not manager_user:
         raise HTTPException(status_code=404, detail="City Manager profile not found.")
 
     manager.verification_status = request.status
 
-    # Save the hold time, or clear it if approved/rejected.
     if request.status == "HOLD":
         manager.hold_until = request.hold_until
+        manager.correction_notes = None
+    elif request.status == "REQUIRES_CORRECTION":
+        manager.correction_notes = request.correction_notes
+        manager.hold_until = None
     else:
         manager.hold_until = None
+        manager.correction_notes = None
 
     db.commit()
+
+    # 🚀 Fire Async Notification
+    background_tasks.add_task(
+        send_status_update_alert, 
+        manager_user.phone, 
+        "City Manager", 
+        request.status, 
+        request.correction_notes
+    )
+
     return {"message": f"City Manager {manager_id} has been successfully updated to {request.status}."}
 
 @app.post("/admin/invite-zonal-manager")
@@ -1233,6 +2434,18 @@ def invite_zonal_manager(
     if existing_user:
         raise HTTPException(status_code=400, detail="User with this phone number already exists.")
 
+    #    [v1.2-Bug-1] THE FIX: Geographic Lock for Zonal Managers
+    existing_zone_manager = db.query(models.User).filter(
+        models.User.role == "ZONAL_MANAGER",
+        models.User.zone == request.assigned_zone
+    ).first()
+    
+    if existing_zone_manager:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Already {request.assigned_zone} has a manager, so you cannot invite them."
+        )
+
     # 3. Create the pre-authorized User row for the Zonal Manager
     new_user = models.User(
         phone=request.phone,
@@ -1248,6 +2461,85 @@ def invite_zonal_manager(
         "user_id": new_user.id
     }
 
+# --- SUPER ADMIN MASTER DASHBOARD STATS ---
+@app.get("/admin/dashboard-stats", response_model=schemas.AdminDashboardResponse)
+def get_admin_dashboard_stats(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Absolute God-Mode Gatekeeper
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    # 1. Sum up EVERY platform commission ever collected
+    total_rev = db.query(func.sum(models.Transaction.platform_commission)).scalar() or 0.0
+    
+    # 2. Total active users across all cities
+    merchants_count = db.query(models.User).filter(models.User.role == "MERCHANT").count()
+    partners_count = db.query(models.User).filter(models.User.role == "PARTNER").count()
+    
+    # 3. Total active gigs (Open, Accepted, or Running right now)
+    active_gigs = db.query(models.Shift).filter(
+        models.Shift.status.in_(["OPEN", "ACCEPTED", "IN_PROGRESS"])
+    ).count()
+
+    # 4. Grab the 15 most recent financial transactions across the platform
+    recent_txs = db.query(models.Transaction).order_by(models.Transaction.id.desc()).limit(15).all()
+
+    return {
+        "total_revenue": float(total_rev),
+        "total_merchants": merchants_count,
+        "total_partners": partners_count,
+        "active_gigs_count": active_gigs,
+        "recent_transactions": recent_txs
+    }
+
+# --- 🚀 [v1.3-4] ACTIVE TERRITORIES ENDPOINT ---
+@app.get("/admin/active-territories")
+def get_active_territories(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if str(current_user.get("role")).upper() != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    # 1. Fetch Approved Zonal Managers
+    approved_zonals = db.query(models.ZonalManagerProfile, models.User).join(
+        models.User, models.ZonalManagerProfile.user_id == models.User.id
+    ).filter(models.ZonalManagerProfile.verification_status == "APPROVED").all()
+
+    # 2. Fetch Approved City Managers
+    approved_cities = db.query(models.ManagerProfile, models.User).join(
+        models.User, models.ManagerProfile.user_id == models.User.id
+    ).filter(models.ManagerProfile.verification_status == "APPROVED").all()
+
+    territories = {}
+
+    # Group Zonal Managers
+    for profile, user in approved_zonals:
+        zone = user.zone
+        if zone not in territories:
+            territories[zone] = {"zonal_manager": None, "city_managers": []}
+        territories[zone]["zonal_manager"] = {
+            "name": profile.full_name,
+            "phone": user.phone,
+            "gender": profile.gender,
+            "education": profile.education_qualification
+        }
+
+    # Group City Managers under their respective Zones
+    for profile, user in approved_cities:
+        zone = user.zone
+        if zone not in territories:
+            territories[zone] = {"zonal_manager": None, "city_managers": []}
+        
+        territories[zone]["city_managers"].append({
+            "city": user.city,
+            "name": profile.full_name,
+            "phone": user.phone,
+            "gender": profile.gender,
+            "education": profile.education_qualification
+        })
+
+    # Convert the dictionary to a list for the frontend
+    return [{"zone": k, **v} for k, v in territories.items()]
 
 # --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---
 @app.get("/zonal-manager/search")
@@ -1256,14 +2548,23 @@ def search_city_managers_for_zonal(
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Gatekeeper: Only Zonal Managers
-    if current_user.get("role") != "ZONAL_MANAGER":
+    # 🚀 TG-201: Uppercase standardizer prevents 403 token mismatches
+    if str(current_user.get("role")).upper() != "ZONAL_MANAGER":
         raise HTTPException(status_code=403, detail="Not authorized.")
         
-    # Search City Managers by Zone OR Phone Number
+    zonal_manager_id = int(current_user.get("sub"))
+    zm_user = db.query(models.User).filter(models.User.id == zonal_manager_id).first()
+    if not zm_user or not zm_user.zone:
+        raise HTTPException(status_code=400, detail="Zonal Manager record or assigned zone missing.")
+
+    # Search City Managers, but lock it so they can ONLY see their own Zone
     city_managers = db.query(models.User).filter(
         models.User.role == "MANAGER",
-        (models.User.zone.ilike(f"%{query}%")) | (models.User.phone.ilike(f"%{query}%"))
+        models.User.zone == zm_user.zone, 
+        or_(
+            models.User.city.ilike(f"%{query}%"),
+            models.User.phone.ilike(f"%{query}%")
+        )
     ).all()
     
     if not city_managers:
@@ -1278,8 +2579,15 @@ def search_city_managers_for_zonal(
                 "role_label": "CITY MANAGER",
                 "phone": cm.phone,
                 "assigned_zone": cm.zone,
+                "city": cm.city, # <-- Passing City to the UI
                 "full_name": getattr(profile, "full_name", "Unknown Name"),
                 "verification_status": getattr(profile, "verification_status", "PENDING"),
+                # 🚀 NEW HR FIELDS
+                "gender": getattr(profile, "gender", None),
+                "education_qualification": getattr(profile, "education_qualification", None),
+                "education_certificate_image": getattr(profile, "education_certificate_image", None),
+                "current_address": getattr(profile, "current_address", None),
+                # EXISTING FIELDS
                 "selfie_image": getattr(profile, "selfie_image", None),
                 "bank_account": getattr(profile, "bank_account", None),
                 "ifsc_code": getattr(profile, "ifsc_code", None),
@@ -1365,6 +2673,9 @@ def verify_city_manager(
         raise HTTPException(status_code=404, detail="City Manager not found.")
         
     manager.verification_status = request.status
+    
+    log_manager_action(db, int(current_user.get("sub")), request.status, manager_id, "MANAGER")
+    
     db.commit()
     return {"message": f"City Manager successfully {request.status}."}
 
@@ -1388,12 +2699,24 @@ def invite_city_manager(
     if existing_user:
         raise HTTPException(status_code=400, detail="User with this phone number already exists.")
 
+    # 🚀 [v1.1-Bug-1] THE FIX: Geographic Lock for City Managers
+    existing_city_manager = db.query(models.User).filter(
+        models.User.role == "MANAGER",
+        models.User.city == request.assigned_city
+    ).first()
+    
+    if existing_city_manager:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Already {request.assigned_city} has a manager, so you cannot invite them."
+        )
+
     # 4. Create the pre-authorized User row for the City Manager
     new_user = models.User(
         phone=request.phone,
         role="MANAGER",
-        zone=zm_user.zone,          # 🔥 Automatically inherits the Zonal Manager's macro-region
-        city=request.assigned_city  # 🔥 Assigns the micro-city (e.g., "Kavali")
+        zone=zm_user.zone,          
+        city=request.assigned_city  
     )
     db.add(new_user)
     db.commit()
@@ -1479,18 +2802,39 @@ def activate_manager(
 def verify_partner(
     partner_id: int, 
     request: schemas.VerifyRequest, 
+    background_tasks: BackgroundTasks, 
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
     if current_user.get("role") != "MANAGER":
         raise HTTPException(status_code=403, detail="Not authorized.")
         
+    # 🚀 TASK 1.6.1: THE INTEGRITY GATE
+    if request.status == "APPROVED" and not request.documents_verified:
+        raise HTTPException(
+            status_code=400, 
+            detail="SECURITY VIOLATION: You must visually verify all KYC documents before approving."
+        )
+        
     partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
-    if not partner:
+    partner_user = db.query(models.User).filter(models.User.id == partner_id).first() 
+
+    if not partner or not partner_user:
         raise HTTPException(status_code=404, detail="Partner not found.")
         
     partner.verification_status = request.status
+    partner.correction_notes = request.correction_notes if request.status == "REQUIRES_CORRECTION" else None
+    
+    log_manager_action(db, int(current_user.get("sub")), request.status, partner_id, "PARTNER")
     db.commit()
+
+    background_tasks.add_task(
+        send_status_update_alert, 
+        partner_user.phone, 
+        "Partner", 
+        request.status, 
+        request.correction_notes
+    )
     
     return {"message": f"Partner successfully {request.status}."}
 
@@ -1536,20 +2880,39 @@ def invite_merchant(
 def verify_merchant(
     merchant_id: int, 
     request: schemas.VerifyRequest, 
+    background_tasks: BackgroundTasks, 
     db: Session = Depends(get_db), 
     current_user: dict = Depends(get_current_user_token)
 ):
-    # Security: Only City Managers can approve merchants
     if current_user.get("role") != "MANAGER":
         raise HTTPException(status_code=403, detail="Not authorized.")
         
+    # 🚀 TASK 1.6.1: THE INTEGRITY GATE
+    if request.status == "APPROVED" and not request.documents_verified:
+        raise HTTPException(
+            status_code=400, 
+            detail="SECURITY VIOLATION: You must visually verify all Merchant documents before approving."
+        )
+        
     merchant = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
-    if not merchant:
+    merchant_user = db.query(models.User).filter(models.User.id == merchant_id).first() 
+
+    if not merchant or not merchant_user:
         raise HTTPException(status_code=404, detail="Merchant not found.")
         
-    # Update status to APPROVED or REJECTED
     merchant.verification_status = request.status
+    merchant.correction_notes = request.correction_notes if request.status == "REQUIRES_CORRECTION" else None
+    
+    log_manager_action(db, int(current_user.get("sub")), request.status, merchant_id, "MERCHANT")
     db.commit()
+
+    background_tasks.add_task(
+        send_status_update_alert, 
+        merchant_user.phone, 
+        "Merchant", 
+        request.status, 
+        request.correction_notes
+    )
     
     return {"message": f"Merchant successfully {request.status}."}
 
@@ -1565,24 +2928,70 @@ def get_manager_pending_approvals(
     manager_user = db.query(models.User).filter(models.User.id == manager_id).first()
     manager_city = manager_user.city if manager_user and manager_user.city else (manager_user.zone if manager_user else "TENALI")
     
-    # Partners match perfectly using their profile city
+    # 1. Fetch Pending Partners
     pending_partners = db.query(models.PartnerProfile).filter(
         models.PartnerProfile.verification_status == "PENDING",
         models.PartnerProfile.city == manager_city
     ).all()
+
+    # 🚀 2. Fetch Suspended/Hold Partners for the Rejection Room
+    hold_partners = db.query(models.PartnerProfile).filter(
+        models.PartnerProfile.verification_status == "HOLD",
+        models.PartnerProfile.city == manager_city
+    ).all()
     
-    # 🚨 MERCHANTS FIX: Changed models.User.zone to models.User.city!
+    # 3. Fetch Pending Merchants
     pending_merchants = db.query(models.MerchantProfile).join(
         models.User, models.MerchantProfile.user_id == models.User.id
     ).filter(
         models.MerchantProfile.verification_status == "PENDING",
-        models.User.city == manager_city # ✅ BUG FIXED HERE
+        models.User.city == manager_city 
     ).all()
     
     return {
         "pending_partners": pending_partners,
+        "hold_partners": hold_partners, # <-- Included in response
         "pending_merchants": pending_merchants
     }
+
+# --- 🚀 CLOUD TELEPHONY: CITY MANAGER TO PARTNER PROXY ---
+@app.post("/manager/trigger-call/{partner_id}")
+def manager_proxy_call(
+    partner_id: int, 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    
+    manager_user = db.query(models.User).filter(models.User.id == int(current_user.get("sub"))).first()
+    
+    try:
+        client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        # Twilio calls the Manager first
+        call = client.calls.create(
+            to=f"+91{manager_user.phone}", 
+            from_=TWILIO_PHONE_NUMBER,
+            url=f"{NGROK_BASE_URL}/twilio/bridge/manager/{partner_id}"
+        )
+        return {"message": "Call initiated! Please answer your phone to be bridged to the Partner."}
+    except Exception as e:
+        print(f"Twilio Error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to initiate secure call.")
+
+@app.api_route("/twilio/bridge/manager/{partner_id}", methods=["GET", "POST"])
+def twilio_bridge_manager(partner_id: int, db: Session = Depends(get_db)):
+    partner_user = db.query(models.User).filter(models.User.id == partner_id).first()
+    
+    twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <Response>
+        <Say>Connecting to Tenali Gig Partner for investigation. Please hold.</Say>
+        <Dial callerId="{TWILIO_PHONE_NUMBER}">
+            <Number>+91{partner_user.phone}</Number>
+        </Dial>
+    </Response>
+    """
+    return Response(content=twiml, media_type="application/xml")
 
 
 @app.patch("/zonal-manager/profile/activate")
@@ -1613,3 +3022,217 @@ def activate_zonal_manager(
     db.commit()
     
     return {"message": "Account fully activated!"}
+
+# ==========================================
+#        CLOUD TELEPHONY (TWILIO PROXY CALLING)
+# ==========================================
+
+# --- 🚀 CLOUD TELEPHONY: TRIGGER PROXY CALL ---
+@app.post("/bookings/{booking_id}/trigger-call")
+def trigger_proxy_call(
+    booking_id: int, 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    
+    merchant_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+    partner_user = db.query(models.User).filter(models.User.id == booking.partner_id).first()
+
+    caller_role = current_user.get("role")
+    
+    # Determine who clicked the button and who they are trying to reach
+    if caller_role == "MERCHANT":
+        initiator_phone = merchant_user.phone
+        receiver_type = "PARTNER"
+    elif caller_role == "PARTNER":
+        initiator_phone = partner_user.phone
+        receiver_type = "MERCHANT"
+    else:
+        raise HTTPException(status_code=403, detail="Unauthorized role for calling")
+
+    try:
+        client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        
+        # Step 1: Twilio calls the person who clicked the button FIRST
+        call = client.calls.create(
+            to=f"+91{initiator_phone}", # Assuming Indian numbers
+            from_=TWILIO_PHONE_NUMBER,
+            # Step 2: When they pick up, Twilio asks this URL what to do next
+            url=f"{NGROK_BASE_URL}/twilio/bridge/{booking_id}?target={receiver_type}"
+        )
+        return {"message": "Call initiated! Please answer your phone to be connected.", "call_sid": call.sid}
+    except Exception as e:
+        print(f"Twilio Error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to initiate secure call. Check your Twilio credentials.")
+
+
+# --- 🚀 CLOUD TELEPHONY: THE TWIML BRIDGE WEBHOOK ---
+@app.post("/twilio/bridge/{booking_id}")
+@app.get("/twilio/bridge/{booking_id}")
+def twilio_bridge_call(booking_id: int, target: str, db: Session = Depends(get_db)):
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+
+    # Determine who Twilio needs to dial next
+    if target == "PARTNER":
+        target_user = db.query(models.User).filter(models.User.id == booking.partner_id).first()
+    else:
+        target_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+
+    target_phone = f"+91{target_user.phone}"
+
+    # Step 3: Respond to Twilio with XML instructing it to Dial the other person
+    twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <Response>
+        <Say>Connecting you securely via Tenali Gig. Please hold.</Say>
+        <Dial callerId="{TWILIO_PHONE_NUMBER}">
+            <Number>{target_phone}</Number>
+        </Dial>
+    </Response>
+    """
+    
+    return Response(content=twiml, media_type="application/xml")
+
+# ==========================================
+#      VERSION 1.1: TRUST & SAFETY ENGINE
+# ==========================================
+@app.post("/bookings/{booking_id}/cancel")
+def cancel_booking(
+    booking_id: int, 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    user_id = int(current_user.get("sub"))
+    user_role = current_user.get("role")
+    
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found.")
+        
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    
+    if shift.status == "COMPLETED" or booking.check_out_time:
+        raise HTTPException(status_code=400, detail="Cannot cancel a completed gig.")
+
+    # Time calculation to determine late penalties
+    accepted_time = datetime.utcnow() - timedelta(minutes=6) # Simulated fallback time
+    elapsed_minutes = int((datetime.utcnow() - accepted_time).total_seconds() / 60)
+
+    # 🛑 1. MERCHANT CANCELLATION PENALTY
+    if user_role == "MERCHANT":
+        if shift.merchant_id != user_id:
+            raise HTTPException(status_code=403, detail="Not your shift.")
+            
+        penalty_amount = 0.0
+        
+        if elapsed_minutes > 5:
+            # ₹1 per minute fine compensating the Partner
+            penalty_amount = float(elapsed_minutes * 1.0)
+            partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+            
+            if partner_profile:
+                partner_profile.wallet_balance = float(partner_profile.wallet_balance) + penalty_amount
+                wallet_ledger = models.WalletTransaction(
+                    partner_id=booking.partner_id,
+                    amount=penalty_amount, 
+                    transaction_type="COMPENSATION",
+                    description=f"Merchant late cancellation compensation for Shift #{shift.id}"
+                )
+                db.add(wallet_ledger)
+
+        shift.status = "CANCELLED"
+        booking.payout_status = "CANCELLED"
+        db.commit()
+        
+        msg = "Gig cancelled."
+        if penalty_amount > 0:
+            msg += f" You were fined ₹{penalty_amount} for cancelling after {elapsed_minutes} minutes."
+        return {"message": msg}
+
+    # 🛑 2. PARTNER 3-STRIKE SYSTEM
+    elif user_role == "PARTNER":
+        if booking.partner_id != user_id:
+            raise HTTPException(status_code=403, detail="Not your booking.")
+            
+        # Cancel booking and reopen the shift for others
+        booking.payout_status = "CANCELLED_BY_PARTNER"
+        shift.status = "OPEN"
+        shift.partner_id = None 
+        
+        # Count today's cancellations
+        cancellations_today = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.partner_id == user_id,
+            models.ShiftBooking.payout_status == "CANCELLED_BY_PARTNER"
+        ).count()
+        
+        total_strikes = cancellations_today + 1
+        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
+        
+        response_msg = f"Gig dropped. You have {3 - total_strikes} cancellations left today."
+        
+        if total_strikes >= 3:
+            partner_profile.verification_status = "HOLD"
+            response_msg = "🚨 ACCOUNT LOCKED: You have exceeded 2 cancellations today. Please complete the mandatory training video to restore your account."
+            
+        db.commit()
+        return {"message": response_msg, "strikes": total_strikes}
+
+    else:
+        raise HTTPException(status_code=403, detail="Unauthorized.")
+
+
+# --- 🚀 [v1.2-3] THE GHOST PARTNER TIMEOUT SWEEP ---
+@app.post("/admin/cron/ghost-timeout")
+def execute_ghost_partner_sweep(db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    
+    # Target: Partners who haven't entered the Check-In PIN 15 minutes past the start time
+    cutoff_time = now - timedelta(minutes=15)
+    
+    ghost_shifts = db.query(models.Shift).filter(
+        models.Shift.status == "ACCEPTED",
+        models.Shift.start_time < cutoff_time
+    ).all()
+    
+    ghost_count = 0
+    for shift in ghost_shifts:
+        booking = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.shift_id == shift.id,
+            models.ShiftBooking.payout_status == "PENDING"
+        ).first()
+        
+        partner_id = shift.partner_id
+        
+        # 1. Terminate the active booking
+        if booking:
+            booking.payout_status = "GHOST_CANCELLATION"
+            
+        # 2. Unlock the shift and throw it back onto the live radar for others
+        shift.status = "OPEN"
+        shift.partner_id = None
+        
+        # 3. 🚨 Financial Penalty (Hits their wallet directly)
+        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+        if partner_profile:
+            penalty = 50.0  # ₹50 fine for a No-Show
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) - penalty
+            
+            wallet_ledger = models.WalletTransaction(
+                partner_id=partner_id,
+                amount=-penalty,
+                transaction_type="GHOST_PENALTY",
+                description=f"No-show penalty for Shift #{shift.id}"
+            )
+            db.add(wallet_ledger)
+            # Note: Because of our Negative Balance Blocker from earlier, if this drops 
+            # them below -₹100, they are instantly banned from the radar.
+            
+        ghost_count += 1
+        
+    db.commit()
+    return {"message": f"Sweep complete. {ghost_count} ghost partners penalized and shifts reopened."}

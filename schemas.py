@@ -13,6 +13,7 @@ class UserResponse(BaseModel):
     id: int
     phone: str
     role: str
+    zone: Optional[str] = None
     city: Optional[str] = None 
     business_type: Optional[str] = None 
     created_at: datetime
@@ -57,6 +58,14 @@ class BookingResponse(BaseModel):
     class Config:
         from_attributes = True
 
+# --- OTP AUTH SCHEMAS ---
+class OTPRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15)
+
+class OTPVerify(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=15)
+    otp: str = Field(..., min_length=4, max_length=6)
+
 # --- AUTH SCHEMAS ---
 class Token(BaseModel):
     access_token: str
@@ -94,6 +103,11 @@ class PartnerProfileBase(BaseModel):
 class PartnerProfileCreate(PartnerProfileBase):
     pass
 
+class PartnerStatusUpdate(BaseModel):
+    is_online: bool
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+
 class PartnerProfileResponse(PartnerProfileBase):
     user_id: int
     is_verified: bool
@@ -110,6 +124,10 @@ class MerchantProfileBase(BaseModel):
     email: Optional[EmailStr] = None
     mobile: str = Field(..., min_length=10, max_length=15)
     city: str = Field(..., min_length=2)
+    
+    # 🔥 TASK 2: Require live GPS coordinates from the phone
+    lat: float = Field(..., description="Live GPS Latitude")
+    lng: float = Field(..., description="Live GPS Longitude")
     
     # Business Info
     business_name: str = Field(..., min_length=2)
@@ -146,12 +164,34 @@ class EarningsResponse(BaseModel):
     total_shifts_completed: int
     total_earnings: float
 
+# --- WALLET SCHEMAS ---
+class WalletTransactionResponse(BaseModel):
+    id: int
+    amount: float
+    transaction_type: str
+    description: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+class WalletDashboardResponse(BaseModel):
+    wallet_balance: float
+    transactions: List[WalletTransactionResponse]
+
 # --- MANAGER PROFILE SCHEMAS ---
 class ManagerProfileBase(BaseModel):
     full_name: str
     email: str
     assigned_city: str
     current_address: str
+
+    # --- 🚀 [v1.3-1] NEW HR FIELDS ---
+    gender: Optional[str] = None
+    education_qualification: Optional[str] = None
+    education_certificate_image: Optional[str] = None
+    # ----------------------------------
+
     aadhaar_no: str
     aadhaar_front_image: str
     aadhaar_back_image: str
@@ -180,6 +220,12 @@ class ZonalManagerProfileBase(BaseModel):
     # 🔥 TASK 1: Changed from assigned_state to assigned_zone
     assigned_zone: str = Field(..., min_length=2)
     
+    # --- 🚀 [v1.3-1] NEW HR FIELDS ---
+    gender: Optional[str] = None
+    education_qualification: Optional[str] = None
+    education_certificate_image: Optional[str] = None
+    # ----------------------------------
+
     aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
     aadhaar_front_image: str = Field(..., min_length=5)
     aadhaar_back_image: str = Field(..., min_length=5)
@@ -201,11 +247,13 @@ class ZonalManagerProfileResponse(ZonalManagerProfileBase):
         from_attributes = True
 
 # --- VERIFICATION REQUEST SCHEMA ---
+# --- VERIFICATION REQUEST SCHEMA ---
 class VerifyRequest(BaseModel):
-    status: str  # "APPROVED", "HOLD", or "REJECTED"
-    hold_until: Optional[datetime] = None # Accepts the expiration time
+    status: str  # "APPROVED", "HOLD", "REJECTED", or "REQUIRES_CORRECTION"
+    hold_until: Optional[datetime] = None 
+    correction_notes: Optional[str] = None # 🚀 NEW: Captures the fix instructions
+    documents_verified: bool = False # 🚀 NEW: The integrity lock
 
-# Create a new schema just for the final activation step
 class ProfileActivation(BaseModel):
     selfie_image: str
     bank_account: str
@@ -222,10 +270,6 @@ class InviteCityManagerRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="City Manager's mobile number")
     assigned_city: str = Field(..., min_length=2, description="The specific city they will control")
 
-# --- CITY MANAGER INVITE SCHEMAS ---
-class InviteMerchantRequest(BaseModel):
-    phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
-
 # --- PARTNER PUBLIC REGISTRATION SCHEMA ---
 class PartnerRegisterRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="Partner's mobile number")
@@ -234,3 +278,21 @@ class PartnerRegisterRequest(BaseModel):
 class InviteMerchantRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
     business_type: str = Field(..., description="Selected from dropdown or 'Other' input")
+# --- ADMIN MASTER DASHBOARD SCHEMAS ---
+class AdminTransactionResponse(BaseModel):
+    id: int
+    booking_id: int
+    total_amount: float
+    platform_commission: float
+    partner_payout: float
+    utr_no: str
+
+    class Config:
+        from_attributes = True
+
+class AdminDashboardResponse(BaseModel):
+    total_revenue: float
+    total_merchants: int
+    total_partners: int
+    active_gigs_count: int
+    recent_transactions: List[AdminTransactionResponse]
