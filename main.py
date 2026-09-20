@@ -44,11 +44,14 @@ app.add_middleware(
         "http://127.0.0.1:8082",  # zonal admin (Metro Bundler)
         "http://localhost:8083",  # manager (Metro Bundler)
         "http://localhost:8084",  # merchant (Metro Bundler)
-        "http://localhost:8085",  # Partner App (Metro Bundler)
+        "http://localhost:8085",
+        "http://localhost:8000"  # Partner App (Metro Bundler)
     ],
+    allow_origin_regex=".*", # 🔥 ADD THIS LINE: Allows mobile device IPs
     allow_credentials=True,
     allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
-    allow_headers=["*"],  # Allow all headers
+    allow_headers=["*"], 
+     # Allow all headers
 )
 # -------------------------
 
