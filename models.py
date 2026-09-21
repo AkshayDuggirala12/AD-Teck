@@ -140,6 +140,9 @@ class ShiftBooking(Base):
     check_out_time = Column(DateTime)
     payout_status = Column(String(20), default="PENDING")
 
+    # 🚀 v2.2.8: Twilio Call Recording Audit Array
+    call_recordings = Column(JSON, default=list)
+
 # 6. Transactions Table
 class Transaction(Base):
     __tablename__ = "transactions"
@@ -285,4 +288,14 @@ class ZoneTransferRequest(Base):
     from_zone = Column(String)
     to_zone = Column(String)
     status = Column(String, default="PENDING") # PENDING, APPROVED, REJECTED
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+# 🚀 v2.2.8 In-App Chat Ledger
+class BookingChatMessage(Base):
+    __tablename__ = "booking_chat_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    booking_id = Column(Integer, ForeignKey("shift_bookings.id", ondelete="CASCADE"), index=True)
+    sender_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    message_text = Column(String, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)

@@ -366,3 +366,17 @@ class RoleCatalogResponse(RoleCatalogBase):
 
     class Config:
         from_attributes = True
+
+# --- 🚀 [v2.2.8] CHAT AUDIT SCHEMAS ---
+class ChatMessageCreate(BaseModel):
+    message_text: str = Field(..., min_length=1, max_length=1000)
+
+class ChatMessageResponse(BaseModel):
+    id: int
+    booking_id: int
+    sender_id: int
+    message_text: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True

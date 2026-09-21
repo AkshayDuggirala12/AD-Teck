@@ -3527,11 +3527,13 @@ def trigger_proxy_call(
         raise HTTPException(status_code=500, detail="Failed to initiate secure call. Check your Twilio credentials.")
 
 
-# --- 🚀 CLOUD TELEPHONY: THE TWIML BRIDGE WEBHOOK ---
+# --- 🚀 CLOUD TELEPHONY: THE TWIML BRIDGE WEBHOOK (v2.2.8 Upgraded) ---
 @app.post("/twilio/bridge/{booking_id}")
 @app.get("/twilio/bridge/{booking_id}")
 def twilio_bridge_call(booking_id: int, target: str, db: Session = Depends(get_db)):
     booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
     shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
 
     # Determine who Twilio needs to dial next
@@ -3542,17 +3544,115 @@ def twilio_bridge_call(booking_id: int, target: str, db: Session = Depends(get_d
 
     target_phone = f"+91{target_user.phone}"
 
-    # Step 3: Respond to Twilio with XML instructing it to Dial the other person
+    # 🚀 v2.2.8: record="record-from-answer" forces Twilio to record the call
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
     <Response>
-        <Say>Connecting you securely via Tenali Gig. Please hold.</Say>
-        <Dial callerId="{TWILIO_PHONE_NUMBER}">
+        <Say>Connecting you securely via Tenali Gig. This call is recorded for safety and quality purposes.</Say>
+        <Dial callerId="{TWILIO_PHONE_NUMBER}" record="record-from-answer" recordingStatusCallback="{NGROK_BASE_URL}/twilio/recording-callback/{booking_id}">
             <Number>{target_phone}</Number>
         </Dial>
     </Response>
     """
-    
     return Response(content=twiml, media_type="application/xml")
+
+# --- 🚀 v2.2.8: TWILIO RECORDING SAVER WEBHOOK ---
+@app.post("/twilio/recording-callback/{booking_id}")
+async def twilio_recording_callback(
+    booking_id: int,
+    RecordingUrl: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    # Twilio hits this endpoint automatically when a call hangs up.
+    # Only accept genuine Twilio recording links so nobody can inject arbitrary URLs into the audit trail.
+    if not RecordingUrl.startswith("https://api.twilio.com/"):
+        raise HTTPException(status_code=400, detail="Invalid recording URL")
+
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if booking:
+        current_logs = list(booking.call_recordings) if booking.call_recordings else []
+        recording_mp3 = RecordingUrl + ".mp3" # Ensure it saves as playable audio
+        if recording_mp3 not in current_logs: # Twilio can retry a callback - don't store duplicates
+            current_logs.append(recording_mp3)
+            booking.call_recordings = current_logs
+
+            # NOTE: In production, download this MP3 to an AWS S3 bucket immediately
+            # so you aren't paying Twilio's monthly storage fees.
+            db.commit()
+    return Response(status_code=200)
+
+# --- 🚀 v2.2.8: PLATFORM CHAT LEDGER ---
+@app.post("/bookings/{booking_id}/chat", response_model=schemas.ChatMessageResponse)
+async def send_chat_message(
+    booking_id: int,
+    chat: schemas.ChatMessageCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    sender_id = int(current_user.get("sub"))
+
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found")
+
+    # Security: Only the specific Merchant and Partner can chat
+    if sender_id not in [booking.partner_id, shift.merchant_id]:
+        raise HTTPException(status_code=403, detail="Not authorized to chat in this booking")
+
+    # 1. Save to uneditable database ledger
+    new_message = models.BookingChatMessage(
+        booking_id=booking_id,
+        sender_id=sender_id,
+        message_text=chat.message_text
+    )
+    db.add(new_message)
+    db.commit()
+    db.refresh(new_message)
+
+    # 2. Push real-time alert to the other party's phone
+    #    (the message is already saved, so a dropped websocket must not fail the request)
+    target_id = shift.merchant_id if sender_id == booking.partner_id else booking.partner_id
+    try:
+        await manager.send_personal_message({
+            "type": "NEW_CHAT_MESSAGE",
+            "booking_id": booking_id,
+            "sender_id": sender_id,
+            "message": chat.message_text,
+            "timestamp": new_message.created_at.isoformat()
+        }, target_id)
+    except Exception as e:
+        print(f"Chat push failed for user {target_id}: {e}")
+
+    return new_message
+
+@app.get("/bookings/{booking_id}/chat", response_model=List[schemas.ChatMessageResponse])
+def get_chat_history(
+    booking_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    user_id = int(current_user.get("sub"))
+    user_role = current_user.get("role")
+
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found")
+
+    # Allow the participants OR a Manager to view the history for dispute resolution
+    if user_id not in [booking.partner_id, shift.merchant_id] and user_role not in ["MANAGER", "ADMIN", "ZONAL_MANAGER"]:
+        raise HTTPException(status_code=403, detail="Not authorized to view this chat log")
+
+    messages = db.query(models.BookingChatMessage).filter(
+        models.BookingChatMessage.booking_id == booking_id
+    ).order_by(models.BookingChatMessage.created_at.asc()).all()
+
+    return messages
 
 # ==========================================
 #      VERSION 1.1: TRUST & SAFETY ENGINE
