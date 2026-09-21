@@ -1264,7 +1264,7 @@ async def dispatch_shift_notifications(
     finally:
         db.close()
 
-# Create Shift API Endpoint (v2.2.2: Instant + Scheduled dual-tier dispatch)
+# Create Shift API Endpoint (v2.2.2 & v2.2.6: Dual-tier dispatch & Remote Override)
 @app.post("/shifts/", response_model=schemas.ShiftResponse)
 def create_shift(
     shift: schemas.ShiftCreate,
@@ -1281,6 +1281,22 @@ def create_shift(
             detail="Too soon! Please schedule the job at least 20 minutes from now to give the Partner time to travel to your location."
         )
     # ---------------------------------------------
+
+    # Pull the merchant's actual registered shop GPS from their profile
+    merchant_profile = db.query(models.MerchantProfile).filter(
+        models.MerchantProfile.user_id == shift.merchant_id
+    ).first()
+
+    merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
+    merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
+
+    # 🚀 v2.2.6 REMOTE OVERRIDE CALCULATION
+    is_remote = False
+    if shift.device_lat is not None and shift.device_lng is not None:
+        # Check distance between live phone and physical shop
+        dist_from_shop = calculate_distance(shift.device_lat, shift.device_lng, merchant_lat, merchant_lng)
+        if dist_from_shop > 0.5:  # Greater than 500 meters
+            is_remote = True
 
     # Determine shift urgency type (explicit or inferred by start buffer)
     shift_type = getattr(shift, "shift_type", "INSTANT") or "INSTANT"
@@ -1302,19 +1318,12 @@ def create_shift(
         status="OPEN",
         is_campus_only=shift.is_campus_only,
         target_college=shift.target_college,
-        zone=merchant_zone
+        zone=merchant_zone,
+        is_remote_booking=is_remote # 🚀 v2.2.6 Flag injected here
     )
     db.add(db_shift)
     db.commit()
     db.refresh(db_shift)
-
-    # Pull the merchant's actual live GPS from their profile
-    merchant_profile = db.query(models.MerchantProfile).filter(
-        models.MerchantProfile.user_id == shift.merchant_id
-    ).first()
-
-    merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
-    merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
 
     # 🚀 TIER 1 VS TIER 2 DETECTOR (DYNAMIC v2.2.1 ENGINE)
     role_entry = db.query(models.RoleCatalog).filter(
@@ -1328,8 +1337,8 @@ def create_shift(
     background_tasks.add_task(
         dispatch_shift_notifications,
         shift_id=db_shift.id,
-        merchant_lat=merchant_lat,
-        merchant_lng=merchant_lng,
+        merchant_lat=merchant_lat,  # 📍 STRICTLY SHOP COORDINATES
+        merchant_lng=merchant_lng,  # 📍 STRICTLY SHOP COORDINATES
         role_category=db_shift.role_category,
         shift_type=shift_type,
         max_radius=dispatch_radius,

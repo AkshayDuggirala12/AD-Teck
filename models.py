@@ -118,6 +118,7 @@ class Shift(Base):
     is_campus_only = Column(Boolean, default=False)
     target_college = Column(String(100), nullable=True)
     zone = Column(String, default="TENALI", index=True)
+    is_remote_booking = Column(Boolean, default=False) # 🚀 v2.2.6 Off-Site Override Flag
     
     # KOTHA COLUMNS (Gig acceptance kosam):
     partner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)  # Gig evaru theeskunnaro valla ID

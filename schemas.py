@@ -30,6 +30,8 @@ class ShiftCreate(BaseModel):
     shift_type: Optional[str] = "INSTANT"  # "INSTANT" or "SCHEDULED"
     is_campus_only: Optional[bool] = False
     target_college: Optional[str] = None
+    device_lat: Optional[float] = None # 🚀 v2.2.6 Live Phone GPS
+    device_lng: Optional[float] = None # 🚀 v2.2.6 Live Phone GPS
 
 class ShiftResponse(BaseModel):
     id: int
@@ -43,6 +45,7 @@ class ShiftResponse(BaseModel):
     is_campus_only: bool
     target_college: Optional[str] = None
     zone: Optional[str] = None
+    is_remote_booking: bool # 🚀 v2.2.6 Read-only flag
 
     class Config:
         from_attributes = True
