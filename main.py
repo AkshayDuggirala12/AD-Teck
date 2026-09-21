@@ -1212,9 +1212,11 @@ async def dispatch_shift_notifications(
     max_radius: float = 7.0,
     is_tier_2: bool = False,
     is_campus_only: bool = False,
-    target_college: str = None
+    target_college: str = None,
+    display_role: str = None  # Optional label for the push title (e.g. boosted gigs); skill checks always use role_category
 ):
     db = SessionLocal()
+    title_role = display_role or role_category
     try:
         # 1. Scan for ALL online partners in the city
         partners = db.query(models.PartnerProfile).filter(
@@ -1240,7 +1242,7 @@ async def dispatch_shift_notifications(
                 if shift_type == "SCHEDULED":
                     message = {
                         "type": "NEW_SCHEDULED_GIG",
-                        "title": f"📅 SCHEDULED GIG: {role_category}!",
+                        "title": f"📅 SCHEDULED GIG: {title_role}!",
                         "shift_id": shift_id,
                         "distance": round(dist, 2),
                         "radius_tier": f"{max_radius}km",
@@ -1249,7 +1251,7 @@ async def dispatch_shift_notifications(
                 else:
                     message = {
                         "type": "NEW_SOS",
-                        "title": f"🚨 INSTANT GIG: {role_category}!",
+                        "title": f"🚨 INSTANT GIG: {title_role}!",
                         "shift_id": shift_id,
                         "distance": round(dist, 2),
                         "radius_tier": f"{max_radius}km",
@@ -1337,6 +1339,74 @@ def create_shift(
     )
 
     return db_shift
+
+# --- 🚀 [v2.2.3] DYNAMIC BOOST ENGINE ---
+@app.post("/shifts/{shift_id}/boost")
+def apply_shift_boost(
+    shift_id: int,
+    request: schemas.ShiftBoostRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only merchants can boost shifts.")
+
+    merchant_id = int(current_user.get("sub"))
+
+    shift = db.query(models.Shift).filter(
+        models.Shift.id == shift_id,
+        models.Shift.merchant_id == merchant_id
+    ).first()
+
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found or unauthorized.")
+
+    if shift.status != "UNMATCHED_PENDING_BOOST":
+        raise HTTPException(status_code=400, detail="This shift is not eligible for a boost.")
+
+    # 1. Apply the financial incentive
+    shift.pay_rate = float(shift.pay_rate) + request.boost_amount
+
+    # 2. Reset the clock! Reopen the shift and update created_at to trigger a fresh 300s countdown
+    shift.status = "OPEN"
+    shift.created_at = datetime.utcnow()
+
+    db.commit()
+    db.refresh(shift)
+
+    # 3. Pull Merchant GPS for the Radar ping
+    merchant_profile = db.query(models.MerchantProfile).filter(
+        models.MerchantProfile.user_id == merchant_id
+    ).first()
+    merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
+    merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
+
+    # 4. Fire the Rapido Dispatch Radar again (with the higher pay!)
+    role_entry = db.query(models.RoleCatalog).filter(
+        models.RoleCatalog.role_name.ilike(shift.role_category),
+        models.RoleCatalog.is_active == True
+    ).first()
+    is_tier_2 = (role_entry.tier == 2) if role_entry else False
+
+    background_tasks.add_task(
+        dispatch_shift_notifications,
+        shift_id=shift.id,
+        merchant_lat=merchant_lat,
+        merchant_lng=merchant_lng,
+        role_category=shift.role_category,  # Real role name, so the Tier 2 skill lock still matches
+        shift_type=shift.shift_type,
+        max_radius=7.0,  # Instant gigs stick to 7km
+        is_tier_2=is_tier_2,
+        is_campus_only=shift.is_campus_only,
+        target_college=shift.target_college,
+        display_role=f"🔥 BOOSTED: {shift.role_category} (₹{shift.pay_rate})"  # Visual flag for Partners
+    )
+
+    return {
+        "message": f"Boost applied! Shift pay increased to ₹{shift.pay_rate} and re-broadcasted to local partners.",
+        "new_pay_rate": shift.pay_rate
+    }
 
 # Get all shifts (LOCKED TO PARTNER'S CITY)
 @app.get("/shifts/")
@@ -3493,6 +3563,64 @@ def cancel_booking(
     else:
         raise HTTPException(status_code=403, detail="Unauthorized.")
 
+
+# --- 🚀 [v2.2.3] 300-SECOND INSTANT MATCH TIMEOUT SWEEP ---
+@app.post("/admin/cron/instant-timeout")
+def execute_instant_match_timeout(db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    # Find shifts exactly 5 minutes (300 seconds) old
+    timeout_threshold = now - timedelta(seconds=300)
+
+    # Target: INSTANT shifts still OPEN past the 5-minute mark
+    unmatched_shifts = db.query(models.Shift).filter(
+        models.Shift.shift_type == "INSTANT",
+        models.Shift.status == "OPEN",
+        models.Shift.created_at <= timeout_threshold
+    ).all()
+
+    timeout_count = 0
+    for shift in unmatched_shifts:
+        # 🛑 20-MINUTE GEOFENCE PRE-BOOKING SAFEGUARD
+        time_until_start = shift.start_time.replace(tzinfo=None) - now
+
+        if time_until_start < timedelta(minutes=20):
+            # Too close to start time: Force a reschedule instead of a boost
+            shift.status = "EXPIRED_SCHEDULED"
+        else:
+            # Still time left: Halt broadcast and ask merchant for a Boost
+            shift.status = "UNMATCHED_PENDING_BOOST"
+
+        timeout_count += 1
+
+        # NOTE: In production, trigger a Firebase push notification or WebSocket
+        # ping to the Merchant's phone here so the Boost UI pops up instantly.
+
+    db.commit()
+    return {"message": f"Timeout sweep complete. {timeout_count} instant shifts halted for boosting."}
+
+# --- 🚀 [v2.2.4] SCHEDULED SHIFT EXPIRATION SWEEP ---
+@app.post("/admin/cron/expired-shifts-sweep")
+def execute_expired_scheduled_sweep(db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+
+    # Target: SCHEDULED shifts still OPEN past their planned start_time
+    expired_shifts = db.query(models.Shift).filter(
+        models.Shift.shift_type == "SCHEDULED",
+        models.Shift.status == "OPEN",
+        models.Shift.start_time <= now
+    ).all()
+
+    expired_count = 0
+    for shift in expired_shifts:
+        # Halt the broadcast and flag for merchant intervention
+        shift.status = "EXPIRED_SCHEDULED"
+        expired_count += 1
+
+        # NOTE: In production, trigger a Firebase push notification or WebSocket
+        # ping to the Merchant alerting them to reschedule and boost the pay rate.
+
+    db.commit()
+    return {"message": f"Sweep complete. {expired_count} scheduled shifts expired and await rescheduling."}
 
 # --- 🚀 [v1.2-3] THE GHOST PARTNER TIMEOUT SWEEP ---
 @app.post("/admin/cron/ghost-timeout")

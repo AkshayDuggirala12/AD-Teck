@@ -113,6 +113,7 @@ class Shift(Base):
     start_time = Column(DateTime)
     end_time = Column(DateTime)
     status = Column(String(20), default="OPEN")
+    created_at = Column(DateTime, default=datetime.utcnow)  # 🚀 v2.2.3 Tracker
     shift_type = Column(String, default="INSTANT", index=True)  # "INSTANT" or "SCHEDULED"
     is_campus_only = Column(Boolean, default=False)
     target_college = Column(String(100), nullable=True)

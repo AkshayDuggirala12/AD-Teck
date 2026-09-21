@@ -47,6 +47,10 @@ class ShiftResponse(BaseModel):
     class Config:
         from_attributes = True
 
+# --- 🚀 [v2.2.3] SHIFT BOOST SCHEMA ---
+class ShiftBoostRequest(BaseModel):
+    boost_amount: float = Field(..., gt=0)  # e.g., 30.0, 50.0, 100.0 (must be positive)
+
 # --- BOOKING SCHEMAS ---
 
 class BookingCreate(BaseModel):
