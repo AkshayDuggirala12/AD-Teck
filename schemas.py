@@ -128,6 +128,21 @@ class PartnerProfileResponse(PartnerProfileBase):
     class Config:
         from_attributes = True
 
+# --- 🚀 [v2.2.7] ZONE TRANSFER SCHEMAS ---
+class ZoneTransferCreate(BaseModel):
+    target_zone: str
+
+class ZoneTransferResponse(BaseModel):
+    id: int
+    partner_id: int
+    from_zone: str
+    to_zone: str
+    status: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
 # --- MERCHANT PROFILE SCHEMAS ---
 class MerchantProfileBase(BaseModel):
     # Owner Info

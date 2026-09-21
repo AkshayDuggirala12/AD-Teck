@@ -67,6 +67,8 @@ class PartnerProfile(Base):
     # 💰 NEW: The Partner's Prepaid Wallet Balance
     wallet_balance = Column(Numeric(10, 2), default=0.00)
 
+    roaming_status = Column(String(50), default="ACTIVE") # 🚀 v2.2.7 Roaming Lock
+
 # 3. Manager Profiles Table
 class ManagerProfile(Base):
     __tablename__ = "manager_profiles"
@@ -274,3 +276,13 @@ class RoleCatalog(Base):
     role_name = Column(String, unique=True, index=True, nullable=False)  # e.g., "Dishwasher", "Chef"
     tier = Column(Integer, default=1, nullable=False)  # 1 = General Labor, 2 = Skill-Verified
     is_active = Column(Boolean, default=True)
+
+# 🚀 v2.2.7 Zone Transfer (HR Migration Ticket) Table
+class ZoneTransferRequest(Base):
+    __tablename__ = "zone_transfers"
+    id = Column(Integer, primary_key=True, index=True)
+    partner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    from_zone = Column(String)
+    to_zone = Column(String)
+    status = Column(String, default="PENDING") # PENDING, APPROVED, REJECTED
+    created_at = Column(DateTime, default=datetime.utcnow)

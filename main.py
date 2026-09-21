@@ -821,6 +821,47 @@ CITY_COORDINATES = {
     "DEFAULT": (16.2375, 80.6475),
 }
 
+# --- 🚀 [v2.2.7] MIDDLEWARE: REVERSE GEOCODING ---
+def _zone_for_city(city: str):
+    """Finds which macro-zone a city belongs to. Returns None if it can't be matched.
+    CITY_COORDINATES and ZONE_MAPPING don't always spell a city identically
+    (e.g. 'Guwahati' vs 'Guwahati (Kamrup)', 'Itanagar' vs 'Papum Pare (Itanagar)'),
+    so after an exact match we also try the 'Name (District)' style entries."""
+    for zone_name, cities in ZONE_MAPPING.items():
+        if city in cities:
+            return zone_name
+    c = city.lower()
+    for zone_name, cities in ZONE_MAPPING.items():
+        for entry in cities:
+            e = entry.lower()
+            if e.startswith(c + " ") or ("(" + c + ")") in e:
+                return zone_name
+    return None
+
+def get_nearest_city_and_zone(lat: float, lng: float):
+    # Rank every known city center by distance from the live GPS
+    ranked = []
+    for city, coords in CITY_COORDINATES.items():
+        if city == "DEFAULT":
+            continue
+        ranked.append((calculate_distance(lat, lng, coords[0], coords[1]), city))
+    ranked.sort()
+
+    if not ranked:
+        return "Tenali", "Coastal Andhra"
+
+    # Closest city center to their live GPS
+    nearest_city = ranked[0][1]
+
+    # Find which macro-zone this city belongs to. If the closest city can't be
+    # matched to a zone, fall back to the next-closest one that can.
+    for _, city in ranked:
+        target_zone = _zone_for_city(city)
+        if target_zone:
+            return nearest_city, target_zone
+
+    return nearest_city, "Coastal Andhra"
+
 @app.get("/zones")
 def get_zones():
     return {"zones": list(ZONE_MAPPING.keys())}
@@ -1424,27 +1465,34 @@ def get_all_shifts(
     current_user: dict = Depends(get_current_user_token)
 ):
     user_id = int(current_user.get("sub"))
-
-    # 1. Find the exact city of the Partner looking at the Job Board
     user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user or not user.city:
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
+
+    if not user or not partner_profile:
         return []
 
+    # 🛑 v2.2.7 ROAMING BLOCKER
+    if getattr(partner_profile, "roaming_status", "ACTIVE") == "RESTRICTED":
+        raise HTTPException(
+            status_code=403,
+            detail="Your account is locked due to roaming. Please submit a Zone Transfer request."
+        )
+
     # 🛑 NEGATIVE BALANCE BLOCKER
-    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
-    if partner_profile and float(partner_profile.wallet_balance) < -100.00:
+    if float(partner_profile.wallet_balance) < -100.00:
         # If they are blocked, return a special error code so the frontend can show the "Recharge" screen
         raise HTTPException(
             status_code=402, # 402 Payment Required
             detail="Low Balance! Please recharge your wallet to view and accept jobs."
         )
 
-    partner_city = user.city
+    # 🚀 Use their live roaming city, NOT their permanent registration city
+    live_partner_city = partner_profile.city
 
-    # 2. Find all local Merchants registered in that exact same city
+    # Find all local Merchants registered in that city
     local_merchants = db.query(models.User.id).filter(
         models.User.role == "MERCHANT",
-        models.User.city == partner_city
+        models.User.city == live_partner_city
     ).all()
     local_merchant_ids = [merchant[0] for merchant in local_merchants]
 
@@ -1452,7 +1500,7 @@ def get_all_shifts(
     if not local_merchant_ids:
         return []
 
-    # 3. Fetch only open shifts posted by those local merchants
+    # Fetch only open shifts posted by those local merchants
     shifts = db.query(models.Shift).filter(
         models.Shift.merchant_id.in_(local_merchant_ids),
         models.Shift.status == "OPEN"
@@ -1583,20 +1631,41 @@ def update_partner_status(
         raise HTTPException(status_code=403, detail="Not authorized.")
 
     partner_id = int(current_user.get("sub"))
-    profile = db.query(models.PartnerProfile).filter(
-        models.PartnerProfile.user_id == partner_id
-    ).first()
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    user = db.query(models.User).filter(models.User.id == partner_id).first()
 
-    if not profile:
+    if not profile or not user:
         raise HTTPException(status_code=404, detail="Profile not found.")
 
-    profile.is_online = status_data.is_online
+    # 🚀 v2.2.7: INTRA-ZONE vs INTER-ZONE ROAMING LOGIC
     if status_data.lat is not None and status_data.lng is not None:
-        profile.lat = status_data.lat
-        profile.lng = status_data.lng
+        live_city, live_zone = get_nearest_city_and_zone(status_data.lat, status_data.lng)
 
+        # Backfill legacy users missing a zone
+        if not user.zone:
+            user.zone = live_zone
+
+        if live_zone.strip().lower() != user.zone.strip().lower():
+            # 🛑 INTER-ZONE BREACH: Lock the account
+            profile.roaming_status = "RESTRICTED"
+            profile.is_online = False
+            profile.lat = status_data.lat
+            profile.lng = status_data.lng
+            db.commit()
+            raise HTTPException(
+                status_code=403,
+                detail=f"RESTRICTED_ROAMING: You have entered {live_zone}. Please request a Zone Transfer to accept local gigs."
+            )
+        else:
+            # ✅ INTRA-ZONE ROAMING: Dynamically update their active city so they see local gigs instantly
+            profile.roaming_status = "ACTIVE"
+            profile.city = live_city
+            profile.lat = status_data.lat
+            profile.lng = status_data.lng
+
+    profile.is_online = status_data.is_online
     db.commit()
-    return {"message": "Status updated", "is_online": profile.is_online}
+    return {"message": "Status updated", "is_online": profile.is_online, "active_city": profile.city}
 
     # --- PARTNER PHASE 2 ACTIVATION ---
 @app.patch("/partner/profile/activate")
@@ -3743,3 +3812,88 @@ def execute_auto_checkout_sweep(db: Session = Depends(get_db)):
 
     db.commit()
     return {"message": f"Auto-checkout sweep complete. {checkout_count} shifts closed and escrow funds disbursed."}
+
+# --- 🚀 [v2.2.7] PARTNER: REQUEST TRANSFER ---
+@app.post("/partner/request-zone-transfer", response_model=schemas.ZoneTransferResponse)
+def request_zone_transfer(
+    request: schemas.ZoneTransferCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    partner_id = int(current_user.get("sub"))
+    user = db.query(models.User).filter(models.User.id == partner_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if not user.zone:
+        raise HTTPException(
+            status_code=400,
+            detail="Your current zone hasn't been detected yet. Please go online once so we can detect it, then request a transfer."
+        )
+
+    # Match the requested zone against the official zone list (case-insensitive)
+    target_zone = next(
+        (z for z in ZONE_MAPPING.keys() if z.lower() == request.target_zone.strip().lower()),
+        None
+    )
+    if not target_zone:
+        raise HTTPException(status_code=400, detail="Unknown target zone.")
+    if target_zone.lower() == user.zone.strip().lower():
+        raise HTTPException(status_code=400, detail="You are already in this zone.")
+
+    # Check for existing pending request
+    existing_req = db.query(models.ZoneTransferRequest).filter(
+        models.ZoneTransferRequest.partner_id == partner_id,
+        models.ZoneTransferRequest.status == "PENDING"
+    ).first()
+    if existing_req:
+        raise HTTPException(status_code=400, detail="You already have a pending transfer request.")
+
+    transfer = models.ZoneTransferRequest(
+        partner_id=partner_id,
+        from_zone=user.zone,
+        to_zone=target_zone
+    )
+    db.add(transfer)
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+# --- 🚀 [v2.2.7] ZONAL MANAGER: APPROVE TRANSFER ---
+@app.patch("/zonal-manager/transfers/{transfer_id}/approve")
+def approve_zone_transfer(
+    transfer_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    zm_id = int(current_user.get("sub"))
+    zm_profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zm_id).first()
+    if not zm_profile:
+        raise HTTPException(status_code=404, detail="Zonal Manager profile not found.")
+
+    transfer = db.query(models.ZoneTransferRequest).filter(models.ZoneTransferRequest.id == transfer_id).first()
+    if not transfer or transfer.status != "PENDING":
+        raise HTTPException(status_code=404, detail="Transfer request not found or already processed.")
+
+    # Ensure the Zonal Manager is approving a transfer INTO their own territory
+    if (transfer.to_zone or "").strip().lower() != zm_profile.assigned_zone.strip().lower():
+        raise HTTPException(status_code=403, detail="You can only approve transfers into your assigned zone.")
+
+    partner_user = db.query(models.User).filter(models.User.id == transfer.partner_id).first()
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == transfer.partner_id).first()
+    if not partner_user or not partner_profile:
+        raise HTTPException(status_code=404, detail="Partner not found.")
+
+    # Execute Migration
+    transfer.status = "APPROVED"
+    partner_user.zone = transfer.to_zone
+    partner_profile.roaming_status = "ACTIVE"
+
+    db.commit()
+    return {"message": "Migration approved. Partner has been successfully transferred to your zone."}
