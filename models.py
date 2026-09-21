@@ -262,3 +262,12 @@ class Incident(Base):
     video_url = Column(String, nullable=True)
     status = Column(String, default="PENDING_MANAGER")
     created_at = Column(DateTime, default=datetime.utcnow)
+
+class RoleCatalog(Base):
+    __tablename__ = "role_catalog"
+
+    id = Column(Integer, primary_key=True, index=True)
+    business_category = Column(String, index=True, nullable=False)  # e.g., "RESTAURANT", "RETAIL SHOP"
+    role_name = Column(String, unique=True, index=True, nullable=False)  # e.g., "Dishwasher", "Chef"
+    tier = Column(Integer, default=1, nullable=False)  # 1 = General Labor, 2 = Skill-Verified
+    is_active = Column(Boolean, default=True)

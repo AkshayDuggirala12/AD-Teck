@@ -2,7 +2,7 @@ import math
 import os
 import shutil
 import random
-from typing import Dict, List
+from typing import Dict, List, Optional
 import asyncio
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response, Form
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,6 +30,44 @@ NGROK_BASE_URL = "https://your-ngrok-url.ngrok-free.app" # The public URL Twilio
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 # Idi run avvagane, okavela DB lo tables lekapothe idhe create chestundi
 models.Base.metadata.create_all(bind=engine)
+
+def seed_role_catalog(db: Session):
+    if db.query(models.RoleCatalog).first():
+        return  # Already seeded
+
+    default_roles = [
+        # Food & Beverage / Restaurants
+        {"business_category": "RESTAURANT", "role_name": "Kitchen Helper", "tier": 1},
+        {"business_category": "RESTAURANT", "role_name": "Dishwasher", "tier": 1},
+        {"business_category": "RESTAURANT", "role_name": "Service Boy", "tier": 1},
+        {"business_category": "RESTAURANT", "role_name": "Chef/Cook", "tier": 2},
+        {"business_category": "RESTAURANT", "role_name": "Billing Operator", "tier": 2},
+
+        # Retail & Supermarkets
+        {"business_category": "RETAIL SHOP", "role_name": "Stock Loader", "tier": 1},
+        {"business_category": "RETAIL SHOP", "role_name": "Bag Packer", "tier": 1},
+        {"business_category": "RETAIL SHOP", "role_name": "Floor Sweeper", "tier": 1},
+        {"business_category": "RETAIL SHOP", "role_name": "Cashier / Counter Staff", "tier": 2},
+
+        # Logistics & Warehousing
+        {"business_category": "WAREHOUSE", "role_name": "Warehouse Packer", "tier": 1},
+        {"business_category": "WAREHOUSE", "role_name": "Inventory Sorter", "tier": 1},
+        {"business_category": "WAREHOUSE", "role_name": "Forklift Operator", "tier": 2},
+
+        # Events & Venues
+        {"business_category": "EVENT VENUE", "role_name": "Event Setup Crew", "tier": 1},
+        {"business_category": "EVENT VENUE", "role_name": "Queue Manager", "tier": 1},
+        {"business_category": "EVENT VENUE", "role_name": "Ticket Checker", "tier": 1},
+        {"business_category": "EVENT VENUE", "role_name": "Audio/Light Technician", "tier": 2},
+    ]
+
+    for item in default_roles:
+        db.add(models.RoleCatalog(**item))
+    db.commit()
+
+# Seed default catalog on startup
+with SessionLocal() as db_session:
+    seed_role_catalog(db_session)
 
 app = FastAPI(title="Tenali Gig Platform API")
 
@@ -1133,6 +1171,37 @@ def delete_user_account(db: Session = Depends(get_db), current_user: dict = Depe
     db.commit()
     return {"message": "Account successfully deleted. Your financial records have been securely archived."}
 
+# ==========================================
+#      DYNAMIC ROLE CATALOG (v2.2.1)
+# ==========================================
+@app.get("/roles/catalog", response_model=List[schemas.RoleCatalogResponse])
+def get_role_catalog(category: Optional[str] = None, db: Session = Depends(get_db)):
+    query = db.query(models.RoleCatalog).filter(models.RoleCatalog.is_active == True)
+    if category:
+        query = query.filter(models.RoleCatalog.business_category.ilike(f"%{category}%"))
+    return query.order_by(models.RoleCatalog.role_name.asc()).all()
+
+@app.post("/admin/roles/catalog", response_model=schemas.RoleCatalogResponse)
+def add_role_to_catalog(
+    role_data: schemas.RoleCatalogCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if str(current_user.get("role")).upper() != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    existing = db.query(models.RoleCatalog).filter(
+        models.RoleCatalog.role_name.ilike(role_data.role_name)
+    ).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Role already exists in catalog.")
+
+    new_role = models.RoleCatalog(**role_data.dict())
+    db.add(new_role)
+    db.commit()
+    db.refresh(new_role)
+    return new_role
+
 # --- RAPIDO STYLE INSTANT DISPATCH RADAR ---
 async def dispatch_shift_notifications(
     shift_id: int,
@@ -1225,16 +1294,14 @@ def create_shift(
     merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
     merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
 
-    # 🚀 TIER 1 VS TIER 2 DETECTOR
-    TIER_1_ROLES = [
-        "Service Boy", "Kitchen Helper", "Dishwasher", "Stock Loader",
-        "Bag Packer", "Event Setup Crew", "Ticket Checker", "Warehouse Packer",
-        "Xerox/Print Boy", "Queue Manager", "Floor Sweeper", "Vehicle Washer",
-        "Fabric Sorter", "Measurement Assistant"
-    ]
+    # 🚀 TIER 1 VS TIER 2 DETECTOR (DYNAMIC v2.2.1 ENGINE)
+    role_entry = db.query(models.RoleCatalog).filter(
+        models.RoleCatalog.role_name.ilike(db_shift.role_category),
+        models.RoleCatalog.is_active == True
+    ).first()
 
-    # If the requested role is NOT in the Tier 1 list, it requires verified skills!
-    is_tier_2 = db_shift.role_category not in TIER_1_ROLES
+    # If role explicitly exists as Tier 2, lock dispatch behind verified skills; default to Tier 1
+    is_tier_2 = (role_entry.tier == 2) if role_entry else False
 
     # Fire the Rapido Dispatch Radar
     background_tasks.add_task(

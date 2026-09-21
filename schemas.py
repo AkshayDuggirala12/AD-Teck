@@ -325,3 +325,18 @@ class IncidentActionRequest(BaseModel):
 class FreezeRequest(BaseModel):
     user_id: int
     reason: str        
+
+class RoleCatalogBase(BaseModel):
+    business_category: str
+    role_name: str
+    tier: int = 1
+    is_active: bool = True
+
+class RoleCatalogCreate(RoleCatalogBase):
+    pass
+
+class RoleCatalogResponse(RoleCatalogBase):
+    id: int
+
+    class Config:
+        from_attributes = True
