@@ -2089,9 +2089,9 @@ def check_out_shift(
     booking.payout_status = "COMPLETED"
     shift.status = "COMPLETED"
 
-    # --- 💰 ESCROW FINANCIAL CALCULATION ---
+    # --- 💰 ESCROW FINANCIAL CALCULATION (FLAT ₹1 FEE) ---
     total_pay = float(shift.pay_rate)
-    commission = round(total_pay * PLATFORM_COMMISSION_RATE, 2) 
+    commission = 1.00  # 🚀 Disruptive ₹1 Platform Micro-Commission
     partner_amt = total_pay - commission
 
     partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
@@ -3672,3 +3672,65 @@ def execute_ghost_partner_sweep(db: Session = Depends(get_db)):
         
     db.commit()
     return {"message": f"Sweep complete. {ghost_count} ghost partners penalized and shifts reopened."}
+
+# --- 🚀 [v2.2.5] 30-MINUTE AUTO-CHECKOUT ESCROW SWEEP ---
+@app.post("/admin/cron/auto-checkout")
+def execute_auto_checkout_sweep(db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+
+    # Target: Shifts that ended over 30 minutes ago but are still IN_PROGRESS
+    checkout_threshold = now - timedelta(minutes=30)
+
+    auto_checkout_shifts = db.query(models.Shift).filter(
+        models.Shift.status == "IN_PROGRESS",
+        models.Shift.end_time <= checkout_threshold
+    ).all()
+
+    checkout_count = 0
+    for shift in auto_checkout_shifts:
+        booking = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.shift_id == shift.id,
+            models.ShiftBooking.payout_status == "PENDING"
+        ).first()
+
+        if not booking:
+            continue
+
+        # 1. Update Lifecycle States
+        booking.check_out_time = now
+        booking.payout_status = "COMPLETED"
+        shift.status = "COMPLETED"
+
+        # 2. 💰 FLAT ₹1 PLATFORM MICRO-COMMISSION ESCROW LOGIC
+        total_pay = float(shift.pay_rate)
+        commission = 1.00  # Flat ₹1 fee
+        partner_amt = total_pay - commission
+
+        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+
+        if partner_profile:
+            # Execute automated digital escrow release to the partner's wallet
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) + partner_amt
+
+            wallet_ledger = models.WalletTransaction(
+                partner_id=booking.partner_id,
+                amount=partner_amt,
+                transaction_type="GIG_PAYOUT",
+                description=f"Auto-Payout for Shift #{shift.id} (Escrow Released)"
+            )
+            db.add(wallet_ledger)
+
+        # 3. Record master transaction audit trail
+        db_transaction = models.Transaction(
+            booking_id=booking.id,
+            total_amount=total_pay,
+            platform_commission=commission,
+            partner_payout=partner_amt,
+            utr_no=f"AUTO_UPI_{int(now.timestamp())}"
+        )
+        db.add(db_transaction)
+
+        checkout_count += 1
+
+    db.commit()
+    return {"message": f"Auto-checkout sweep complete. {checkout_count} shifts closed and escrow funds disbursed."}
