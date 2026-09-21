@@ -1202,12 +1202,14 @@ def add_role_to_catalog(
     db.refresh(new_role)
     return new_role
 
-# --- RAPIDO STYLE INSTANT DISPATCH RADAR ---
+# --- RAPIDO STYLE DUAL-TIER DISPATCH RADAR (v2.2.2) ---
 async def dispatch_shift_notifications(
     shift_id: int,
     merchant_lat: float,
     merchant_lng: float,
     role_category: str,
+    shift_type: str = "INSTANT",
+    max_radius: float = 7.0,
     is_tier_2: bool = False,
     is_campus_only: bool = False,
     target_college: str = None
@@ -1217,38 +1219,50 @@ async def dispatch_shift_notifications(
         # 1. Scan for ALL online partners in the city
         partners = db.query(models.PartnerProfile).filter(
             models.PartnerProfile.is_online == True,
-            models.PartnerProfile.wallet_balance >= -100.00 # 🛑 NEGATIVE BALANCE BLOCKER
+            models.PartnerProfile.wallet_balance >= -100.00  # 🛑 NEGATIVE BALANCE BLOCKER
         ).all()
+
         for p in partners:
             # 2. Campus Logic: If it's a student gig, block non-students
             if is_campus_only:
                 if not p.is_student or p.college_name != target_college:
                     continue
-            
+
             # 3. TIER 2 SKILL LOCK
             if is_tier_2:
                 if not p.skills or role_category not in p.skills:
-                    continue 
-            
-            # 4. 📍 THE RADAR PING
+                    continue
+
+            # 4. 📍 DUAL-TIER RADAR PING (7 km INSTANT vs 13 km SCHEDULED)
             dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat or 0), float(p.lng or 0))
 
-            # 🔥 FIX: The 7km geofence is back! No more global broadcasting.
-            if dist <= 7.0:
-                message = {
-                    "type": "NEW_SOS",
-                    "title": f"🚨 INSTANT GIG: {role_category}!",
-                    "shift_id": shift_id,
-                    "distance": round(dist, 2),
-                    "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
-                }
-                # Fire the ping to their phone!
+            if dist <= max_radius:
+                if shift_type == "SCHEDULED":
+                    message = {
+                        "type": "NEW_SCHEDULED_GIG",
+                        "title": f"📅 SCHEDULED GIG: {role_category}!",
+                        "shift_id": shift_id,
+                        "distance": round(dist, 2),
+                        "radius_tier": f"{max_radius}km",
+                        "message": "New planned shift nearby! Tap to view details and book. 📋"
+                    }
+                else:
+                    message = {
+                        "type": "NEW_SOS",
+                        "title": f"🚨 INSTANT GIG: {role_category}!",
+                        "shift_id": shift_id,
+                        "distance": round(dist, 2),
+                        "radius_tier": f"{max_radius}km",
+                        "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
+                    }
+
+                # Fire the ping directly to the partner's device
                 await manager.send_personal_message(message, p.user_id)
 
     finally:
         db.close()
 
-# Create Shift API Endpoint (Updated with Campus Logic)
+# Create Shift API Endpoint (v2.2.2: Instant + Scheduled dual-tier dispatch)
 @app.post("/shifts/", response_model=schemas.ShiftResponse)
 def create_shift(
     shift: schemas.ShiftCreate,
@@ -1256,7 +1270,6 @@ def create_shift(
     db: Session = Depends(get_db)
 ):
     # --- 🛑 20-MINUTE GEOFENCE TRAVEL TIME RULE ---
-    # Ensure the start time is at least 20 minutes in the future
     now = datetime.utcnow()
     time_diff = shift.start_time.replace(tzinfo=None) - now
 
@@ -1267,7 +1280,13 @@ def create_shift(
         )
     # ---------------------------------------------
 
-    # Merchant eh zone vadu ani theluskoni, aa shift ki same zone istham
+    # Determine shift urgency type (explicit or inferred by start buffer)
+    shift_type = getattr(shift, "shift_type", "INSTANT") or "INSTANT"
+    shift_type = shift_type.upper()
+
+    # Dynamic radius selection: 7 km for instant, 13 km for scheduled
+    dispatch_radius = 13.0 if shift_type == "SCHEDULED" else 7.0
+
     merchant = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
     merchant_zone = merchant.zone if merchant else "TENALI"
 
@@ -1277,6 +1296,7 @@ def create_shift(
         pay_rate=shift.pay_rate,
         start_time=shift.start_time,
         end_time=shift.end_time,
+        shift_type=shift_type, # 🚀 v2.2.2 DUAL-TIER FLAG
         status="OPEN",
         is_campus_only=shift.is_campus_only,
         target_college=shift.target_college,
@@ -1286,7 +1306,7 @@ def create_shift(
     db.commit()
     db.refresh(db_shift)
 
-    # Pull the merchant's actual live GPS from their profile.
+    # Pull the merchant's actual live GPS from their profile
     merchant_profile = db.query(models.MerchantProfile).filter(
         models.MerchantProfile.user_id == shift.merchant_id
     ).first()
@@ -1300,19 +1320,20 @@ def create_shift(
         models.RoleCatalog.is_active == True
     ).first()
 
-    # If role explicitly exists as Tier 2, lock dispatch behind verified skills; default to Tier 1
     is_tier_2 = (role_entry.tier == 2) if role_entry else False
 
-    # Fire the Rapido Dispatch Radar
+    # 🚀 v2.2.2 DUAL-TIER DISPATCH CALL
     background_tasks.add_task(
         dispatch_shift_notifications,
-        db_shift.id,
-        merchant_lat,
-        merchant_lng,
-        db_shift.role_category,
-        is_tier_2,
-        db_shift.is_campus_only,
-        db_shift.target_college
+        shift_id=db_shift.id,
+        merchant_lat=merchant_lat,
+        merchant_lng=merchant_lng,
+        role_category=db_shift.role_category,
+        shift_type=shift_type,
+        max_radius=dispatch_radius,
+        is_tier_2=is_tier_2,
+        is_campus_only=db_shift.is_campus_only,
+        target_college=db_shift.target_college
     )
 
     return db_shift

@@ -27,9 +27,9 @@ class ShiftCreate(BaseModel):
     pay_rate: float
     start_time: datetime
     end_time: datetime
+    shift_type: Optional[str] = "INSTANT"  # "INSTANT" or "SCHEDULED"
     is_campus_only: Optional[bool] = False
     target_college: Optional[str] = None
-    zone: str = "TENALI"
 
 class ShiftResponse(BaseModel):
     id: int
@@ -38,7 +38,11 @@ class ShiftResponse(BaseModel):
     pay_rate: float
     start_time: datetime
     end_time: datetime
+    shift_type: str
     status: str
+    is_campus_only: bool
+    target_college: Optional[str] = None
+    zone: Optional[str] = None
 
     class Config:
         from_attributes = True
