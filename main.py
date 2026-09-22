@@ -4009,6 +4009,42 @@ def request_zone_transfer(
     db.refresh(transfer)
     return transfer
 
+# --- 🚀 [v2.2.7] ZONAL MANAGER: VIEW PENDING TRANSFERS ---
+@app.get("/zonal-manager/transfers/pending")
+def get_pending_transfers(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    zm_id = int(current_user.get("sub"))
+    zm_profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zm_id).first()
+    if not zm_profile:
+        raise HTTPException(status_code=404, detail="Zonal Manager profile not found.")
+
+    # Fetch all PENDING transfer requests where the TARGET zone is this Zonal Manager's assigned zone
+    transfers = db.query(models.ZoneTransferRequest).filter(
+        models.ZoneTransferRequest.to_zone == zm_profile.assigned_zone,
+        models.ZoneTransferRequest.status == "PENDING"
+    ).all()
+
+    results = []
+    for t in transfers:
+        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == t.partner_id).first()
+        if partner_profile:
+            results.append({
+                "transfer_id": t.id,
+                "partner_id": t.partner_id,
+                "partner_name": partner_profile.full_name,
+                "from_zone": t.from_zone,
+                "to_zone": t.to_zone,
+                "rating": getattr(partner_profile, "rating", 5.0),
+                "created_at": t.created_at
+            })
+
+    return results
+
 # --- 🚀 [v2.2.7] ZONAL MANAGER: APPROVE TRANSFER ---
 @app.patch("/zonal-manager/transfers/{transfer_id}/approve")
 def approve_zone_transfer(
