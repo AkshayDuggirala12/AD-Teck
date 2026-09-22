@@ -2728,7 +2728,7 @@ def invite_zonal_manager(
         "user_id": new_user.id
     }
 
-# --- SUPER ADMIN MASTER DASHBOARD STATS ---
+# --- SUPER ADMIN MASTER DASHBOARD & FINANCIAL STATS ---
 @app.get("/admin/dashboard-stats", response_model=schemas.AdminDashboardResponse)
 def get_admin_dashboard_stats(
     db: Session = Depends(get_db), 
@@ -2738,9 +2738,16 @@ def get_admin_dashboard_stats(
     if current_user.get("role") != "ADMIN":
         raise HTTPException(status_code=403, detail="Super Admin access required.")
 
-    # 1. Sum up EVERY platform commission ever collected
+    # 1. Financial Ledger Calculations
+    # Sum of all ₹1 fees retained by the platform
     total_rev = db.query(func.sum(models.Transaction.platform_commission)).scalar() or 0.0
     
+    # Sum of all payouts sent to partners
+    total_partner_payouts = db.query(func.sum(models.Transaction.partner_payout)).scalar() or 0.0
+    
+    # Total Escrow Processed (Total Revenue + Total Partner Payouts)
+    total_escrow_processed = total_rev + total_partner_payouts
+
     # 2. Total active users across all cities
     merchants_count = db.query(models.User).filter(models.User.role == "MERCHANT").count()
     partners_count = db.query(models.User).filter(models.User.role == "PARTNER").count()
@@ -2755,6 +2762,8 @@ def get_admin_dashboard_stats(
 
     return {
         "total_revenue": float(total_rev),
+        "total_partner_payouts": float(total_partner_payouts), # New field for UI
+        "total_escrow_processed": float(total_escrow_processed), # New field for UI
         "total_merchants": merchants_count,
         "total_partners": partners_count,
         "active_gigs_count": active_gigs,
