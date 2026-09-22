@@ -53,7 +53,7 @@ def seed_role_catalog(db: Session):
 
     default_roles = [
         # Food & Beverage / Restaurants
-        {"business_category": "RESTAURANT", "role_name": "Kitchen Helper", "tier": 1},
+        {"business_category": "RESTAURANT", "role_name": "Kitchen Helper", "tier": 1 },#unskilled
         {"business_category": "RESTAURANT", "role_name": "Dishwasher", "tier": 1},
         {"business_category": "RESTAURANT", "role_name": "Service Boy", "tier": 1},
         {"business_category": "RESTAURANT", "role_name": "Chef/Cook", "tier": 2},
@@ -158,7 +158,7 @@ ZONE_MAPPING = {
     # 1. Andhra Pradesh
     "North Andhra": ["Srikakulam", "Vizianagaram", "Visakhapatnam"],
     "Coastal Andhra": ["Kakinada", "Rajahmundry", "Eluru", "Guntur", "Vijayawada", "Nellore", "Tenali"],
-    "Rayalaseema": ["Kurnool", "Kadapa", "Anantapur", "Chittoor", "Tirupati"],
+    "Rayalaseema": ["Kurnool", "Kadapa", "Anantapur", "Chittoor", "Tirupati"],  
 
     # 2. Arunachal Pradesh
     "West Division": ["Tawang", "West Kameng", "Papum Pare (Itanagar)", "Lower Subansiri"],
@@ -2760,6 +2760,25 @@ def get_admin_dashboard_stats(
         "active_gigs_count": active_gigs,
         "recent_transactions": recent_txs
     }
+
+# --- 🚀 SUPER ADMIN: LIVE SHIFT MONITOR ---
+@app.get("/admin/shifts/active")
+def get_all_active_shifts_admin(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Gatekeeper: Only Super Admin
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    # Fetch all shifts that are not yet COMPLETED or CANCELLED
+    active_statuses = ["OPEN", "ACCEPTED", "IN_PROGRESS", "UNMATCHED_PENDING_BOOST", "EXPIRED_SCHEDULED"]
+    
+    shifts = db.query(models.Shift).filter(
+        models.Shift.status.in_(active_statuses)
+    ).order_by(models.Shift.id.desc()).all()
+    
+    return shifts
 
 # --- 🚀 [v1.3-4] ACTIVE TERRITORIES ENDPOINT ---
 @app.get("/admin/active-territories")
