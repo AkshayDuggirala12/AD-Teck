@@ -67,6 +67,8 @@ class PartnerProfile(Base):
     # 💰 NEW: The Partner's Prepaid Wallet Balance
     wallet_balance = Column(Numeric(10, 2), default=0.00)
 
+    roaming_status = Column(String(50), default="ACTIVE") # 🚀 v2.2.7 Roaming Lock
+
 # 3. Manager Profiles Table
 class ManagerProfile(Base):
     __tablename__ = "manager_profiles"
@@ -113,9 +115,12 @@ class Shift(Base):
     start_time = Column(DateTime)
     end_time = Column(DateTime)
     status = Column(String(20), default="OPEN")
+    created_at = Column(DateTime, default=datetime.utcnow)  # 🚀 v2.2.3 Tracker
+    shift_type = Column(String, default="INSTANT", index=True)  # "INSTANT" or "SCHEDULED"
     is_campus_only = Column(Boolean, default=False)
     target_college = Column(String(100), nullable=True)
     zone = Column(String, default="TENALI", index=True)
+    is_remote_booking = Column(Boolean, default=False) # 🚀 v2.2.6 Off-Site Override Flag
     
     # KOTHA COLUMNS (Gig acceptance kosam):
     partner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)  # Gig evaru theeskunnaro valla ID
@@ -134,6 +139,9 @@ class ShiftBooking(Base):
     check_in_time = Column(DateTime)
     check_out_time = Column(DateTime)
     payout_status = Column(String(20), default="PENDING")
+
+    # 🚀 v2.2.8: Twilio Call Recording Audit Array
+    call_recordings = Column(JSON, default=list)
 
 # 6. Transactions Table
 class Transaction(Base):
@@ -233,4 +241,61 @@ class ManagerActionLog(Base):
     action_type = Column(String) # "APPROVED", "REJECTED", "HOLD"
     target_user_id = Column(Integer)
     target_role = Column(String) # "PARTNER", "MERCHANT", "MANAGER"
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+# Add this to models.py
+class Campaign(Base):
+    __tablename__ = "campaigns"
+
+    id = Column(Integer, primary_key=True, index=True)
+    sponsor_name = Column(String, index=True)
+    banner_image_url = Column(String)
+    target_dashboard = Column(String, index=True) # ZONAL, MANAGER, MERCHANT, or PARTNER
+    redirect_url = Column(String, nullable=True)
+    start_date = Column(DateTime)
+    end_date = Column(DateTime)
+    is_active = Column(Boolean, default=True)
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+
+    id = Column(Integer, primary_key=True, index=True)
+    merchant_id = Column(Integer, index=True)
+    partner_id = Column(Integer, index=True)
+    manager_id = Column(Integer, index=True, nullable=True)
+    category = Column(String, index=True)
+    text_description = Column(String, nullable=True)
+    audio_url = Column(String, nullable=True)
+    video_url = Column(String, nullable=True)
+    status = Column(String, default="PENDING_MANAGER")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class RoleCatalog(Base):
+    __tablename__ = "role_catalog"
+
+    id = Column(Integer, primary_key=True, index=True)
+    business_category = Column(String, index=True, nullable=False)  # e.g., "RESTAURANT", "RETAIL SHOP"
+    role_name = Column(String, unique=True, index=True, nullable=False)  # e.g., "Dishwasher", "Chef"
+    tier = Column(Integer, default=1, nullable=False)  # 1 = General Labor, 2 = Skill-Verified
+    is_active = Column(Boolean, default=True)
+
+# 🚀 v2.2.7 Zone Transfer (HR Migration Ticket) Table
+class ZoneTransferRequest(Base):
+    __tablename__ = "zone_transfers"
+    id = Column(Integer, primary_key=True, index=True)
+    partner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    from_zone = Column(String)
+    to_zone = Column(String)
+    status = Column(String, default="PENDING") # PENDING, APPROVED, REJECTED
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+# 🚀 v2.2.8 In-App Chat Ledger
+class BookingChatMessage(Base):
+    __tablename__ = "booking_chat_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    booking_id = Column(Integer, ForeignKey("shift_bookings.id", ondelete="CASCADE"), index=True)
+    sender_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    message_text = Column(String, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)

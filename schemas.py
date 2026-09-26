@@ -27,9 +27,11 @@ class ShiftCreate(BaseModel):
     pay_rate: float
     start_time: datetime
     end_time: datetime
+    shift_type: Optional[str] = "INSTANT"  # "INSTANT" or "SCHEDULED"
     is_campus_only: Optional[bool] = False
     target_college: Optional[str] = None
-    zone: str = "TENALI"
+    device_lat: Optional[float] = None # 🚀 v2.2.6 Live Phone GPS
+    device_lng: Optional[float] = None # 🚀 v2.2.6 Live Phone GPS
 
 class ShiftResponse(BaseModel):
     id: int
@@ -38,10 +40,19 @@ class ShiftResponse(BaseModel):
     pay_rate: float
     start_time: datetime
     end_time: datetime
+    shift_type: str
     status: str
+    is_campus_only: bool
+    target_college: Optional[str] = None
+    zone: Optional[str] = None
+    is_remote_booking: bool # 🚀 v2.2.6 Read-only flag
 
     class Config:
         from_attributes = True
+
+# --- 🚀 [v2.2.3] SHIFT BOOST SCHEMA ---
+class ShiftBoostRequest(BaseModel):
+    boost_amount: float = Field(..., gt=0)  # e.g., 30.0, 50.0, 100.0 (must be positive)
 
 # --- BOOKING SCHEMAS ---
 
@@ -113,6 +124,21 @@ class PartnerProfileResponse(PartnerProfileBase):
     is_verified: bool
     verification_status: str
     is_online: bool
+
+    class Config:
+        from_attributes = True
+
+# --- 🚀 [v2.2.7] ZONE TRANSFER SCHEMAS ---
+class ZoneTransferCreate(BaseModel):
+    target_zone: str
+
+class ZoneTransferResponse(BaseModel):
+    id: int
+    partner_id: int
+    from_zone: str
+    to_zone: str
+    status: str
+    created_at: datetime
 
     class Config:
         from_attributes = True
@@ -296,3 +322,61 @@ class AdminDashboardResponse(BaseModel):
     total_partners: int
     active_gigs_count: int
     recent_transactions: List[AdminTransactionResponse]
+
+    # Add this to schemas.py
+class CampaignBase(BaseModel):
+    sponsor_name: str
+    banner_image_url: str
+    target_dashboard: str
+    redirect_url: Optional[str] = None
+    start_date: datetime
+    end_date: datetime
+    is_active: bool = True
+
+class CampaignCreate(CampaignBase):
+    pass
+
+class CampaignResponse(CampaignBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+
+
+class IncidentActionRequest(BaseModel):
+    action: str  # "RESOLVED" or "REJECTED"
+    notes: Optional[str] = None
+
+class FreezeRequest(BaseModel):
+    user_id: int
+    reason: str        
+
+class RoleCatalogBase(BaseModel):
+    business_category: str
+    role_name: str
+    tier: int = 1
+    is_active: bool = True
+
+class RoleCatalogCreate(RoleCatalogBase):
+    pass
+
+class RoleCatalogResponse(RoleCatalogBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+# --- 🚀 [v2.2.8] CHAT AUDIT SCHEMAS ---
+class ChatMessageCreate(BaseModel):
+    message_text: str = Field(..., min_length=1, max_length=1000)
+
+class ChatMessageResponse(BaseModel):
+    id: int
+    booking_id: int
+    sender_id: int
+    message_text: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True

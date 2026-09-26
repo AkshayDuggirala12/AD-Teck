@@ -2,9 +2,9 @@ import math
 import os
 import shutil
 import random
-from typing import Dict, List
+from typing import Dict, List, Optional
 import asyncio
-from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
@@ -26,10 +26,64 @@ TWILIO_AUTH_TOKEN = "your_twilio_auth_token"
 TWILIO_PHONE_NUMBER = "+1234567890"  # Your Twilio Virtual Number
 NGROK_BASE_URL = "https://your-ngrok-url.ngrok-free.app" # The public URL Twilio will use to hit your webhook
 
+# --- RAZORPAY ROUTE / ESCROW CONFIGURATION (v2.2.9) ---
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "rzp_test_yourkey")
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "your_secret")
+
+async def execute_razorpay_route_transfer(partner_bank_id: str, amount: float, description: str):
+    """
+    Simulates the Razorpay Route API for Escrow Settlement.
+    Transfers funds to the Partner's connected account while leaving exactly ₹1 
+    in the platform's Nodal Account.
+    """
+    print(f"💸 [RAZORPAY ROUTE] Transferring ₹{amount} to Partner Account ({partner_bank_id}).")
+    print(f"🏦 [PLATFORM WALLET] Retained exactly ₹1.00 Commission in Nodal Escrow.")
+    
+    # In production, this returns the Razorpay settlement ID
+    return f"setl_rzp_{random.randint(100000, 999999)}"
+
 # Idi Swagger UI ki login ekkada undo chepthundi
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 # Idi run avvagane, okavela DB lo tables lekapothe idhe create chestundi
 models.Base.metadata.create_all(bind=engine)
+
+def seed_role_catalog(db: Session):
+    if db.query(models.RoleCatalog).first():
+        return  # Already seeded
+
+    default_roles = [
+        # Food & Beverage / Restaurants
+        {"business_category": "RESTAURANT", "role_name": "Kitchen Helper", "tier": 1 },#unskilled
+        {"business_category": "RESTAURANT", "role_name": "Dishwasher", "tier": 1},
+        {"business_category": "RESTAURANT", "role_name": "Service Boy", "tier": 1},
+        {"business_category": "RESTAURANT", "role_name": "Chef/Cook", "tier": 2},
+        {"business_category": "RESTAURANT", "role_name": "Billing Operator", "tier": 2},
+
+        # Retail & Supermarkets
+        {"business_category": "RETAIL SHOP", "role_name": "Stock Loader", "tier": 1},
+        {"business_category": "RETAIL SHOP", "role_name": "Bag Packer", "tier": 1},
+        {"business_category": "RETAIL SHOP", "role_name": "Floor Sweeper", "tier": 1},
+        {"business_category": "RETAIL SHOP", "role_name": "Cashier / Counter Staff", "tier": 2},
+
+        # Logistics & Warehousing
+        {"business_category": "WAREHOUSE", "role_name": "Warehouse Packer", "tier": 1},
+        {"business_category": "WAREHOUSE", "role_name": "Inventory Sorter", "tier": 1},
+        {"business_category": "WAREHOUSE", "role_name": "Forklift Operator", "tier": 2},
+
+        # Events & Venues
+        {"business_category": "EVENT VENUE", "role_name": "Event Setup Crew", "tier": 1},
+        {"business_category": "EVENT VENUE", "role_name": "Queue Manager", "tier": 1},
+        {"business_category": "EVENT VENUE", "role_name": "Ticket Checker", "tier": 1},
+        {"business_category": "EVENT VENUE", "role_name": "Audio/Light Technician", "tier": 2},
+    ]
+
+    for item in default_roles:
+        db.add(models.RoleCatalog(**item))
+    db.commit()
+
+# Seed default catalog on startup
+with SessionLocal() as db_session:
+    seed_role_catalog(db_session)
 
 app = FastAPI(title="Tenali Gig Platform API")
 
@@ -44,11 +98,14 @@ app.add_middleware(
         "http://127.0.0.1:8082",  # zonal admin (Metro Bundler)
         "http://localhost:8083",  # manager (Metro Bundler)
         "http://localhost:8084",  # merchant (Metro Bundler)
-        "http://localhost:8085",  # Partner App (Metro Bundler)
+        "http://localhost:8085",
+        "http://localhost:8000"  # Partner App (Metro Bundler)
     ],
+    allow_origin_regex=".*", # 🔥 ADD THIS LINE: Allows mobile device IPs
     allow_credentials=True,
     allow_methods=["*"],  # Allow all HTTP methods (GET, POST, etc.)
-    allow_headers=["*"],  # Allow all headers
+    allow_headers=["*"], 
+     # Allow all headers
 )
 # -------------------------
 
@@ -101,7 +158,7 @@ ZONE_MAPPING = {
     # 1. Andhra Pradesh
     "North Andhra": ["Srikakulam", "Vizianagaram", "Visakhapatnam"],
     "Coastal Andhra": ["Kakinada", "Rajahmundry", "Eluru", "Guntur", "Vijayawada", "Nellore", "Tenali"],
-    "Rayalaseema": ["Kurnool", "Kadapa", "Anantapur", "Chittoor", "Tirupati"],
+    "Rayalaseema": ["Kurnool", "Kadapa", "Anantapur", "Chittoor", "Tirupati"],  
 
     # 2. Arunachal Pradesh
     "West Division": ["Tawang", "West Kameng", "Papum Pare (Itanagar)", "Lower Subansiri"],
@@ -780,6 +837,47 @@ CITY_COORDINATES = {
     "DEFAULT": (16.2375, 80.6475),
 }
 
+# --- 🚀 [v2.2.7] MIDDLEWARE: REVERSE GEOCODING ---
+def _zone_for_city(city: str):
+    """Finds which macro-zone a city belongs to. Returns None if it can't be matched.
+    CITY_COORDINATES and ZONE_MAPPING don't always spell a city identically
+    (e.g. 'Guwahati' vs 'Guwahati (Kamrup)', 'Itanagar' vs 'Papum Pare (Itanagar)'),
+    so after an exact match we also try the 'Name (District)' style entries."""
+    for zone_name, cities in ZONE_MAPPING.items():
+        if city in cities:
+            return zone_name
+    c = city.lower()
+    for zone_name, cities in ZONE_MAPPING.items():
+        for entry in cities:
+            e = entry.lower()
+            if e.startswith(c + " ") or ("(" + c + ")") in e:
+                return zone_name
+    return None
+
+def get_nearest_city_and_zone(lat: float, lng: float):
+    # Rank every known city center by distance from the live GPS
+    ranked = []
+    for city, coords in CITY_COORDINATES.items():
+        if city == "DEFAULT":
+            continue
+        ranked.append((calculate_distance(lat, lng, coords[0], coords[1]), city))
+    ranked.sort()
+
+    if not ranked:
+        return "Tenali", "Coastal Andhra"
+
+    # Closest city center to their live GPS
+    nearest_city = ranked[0][1]
+
+    # Find which macro-zone this city belongs to. If the closest city can't be
+    # matched to a zone, fall back to the next-closest one that can.
+    for _, city in ranked:
+        target_zone = _zone_for_city(city)
+        if target_zone:
+            return nearest_city, target_zone
+
+    return nearest_city, "Coastal Andhra"
+
 @app.get("/zones")
 def get_zones():
     return {"zones": list(ZONE_MAPPING.keys())}
@@ -1130,53 +1228,100 @@ def delete_user_account(db: Session = Depends(get_db), current_user: dict = Depe
     db.commit()
     return {"message": "Account successfully deleted. Your financial records have been securely archived."}
 
-# --- RAPIDO STYLE INSTANT DISPATCH RADAR ---
+# ==========================================
+#      DYNAMIC ROLE CATALOG (v2.2.1)
+# ==========================================
+@app.get("/roles/catalog", response_model=List[schemas.RoleCatalogResponse])
+def get_role_catalog(category: Optional[str] = None, db: Session = Depends(get_db)):
+    query = db.query(models.RoleCatalog).filter(models.RoleCatalog.is_active == True)
+    if category:
+        query = query.filter(models.RoleCatalog.business_category.ilike(f"%{category}%"))
+    return query.order_by(models.RoleCatalog.role_name.asc()).all()
+
+@app.post("/admin/roles/catalog", response_model=schemas.RoleCatalogResponse)
+def add_role_to_catalog(
+    role_data: schemas.RoleCatalogCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if str(current_user.get("role")).upper() != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    existing = db.query(models.RoleCatalog).filter(
+        models.RoleCatalog.role_name.ilike(role_data.role_name)
+    ).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Role already exists in catalog.")
+
+    new_role = models.RoleCatalog(**role_data.dict())
+    db.add(new_role)
+    db.commit()
+    db.refresh(new_role)
+    return new_role
+
+# --- RAPIDO STYLE DUAL-TIER DISPATCH RADAR (v2.2.2) ---
 async def dispatch_shift_notifications(
     shift_id: int,
     merchant_lat: float,
     merchant_lng: float,
     role_category: str,
+    shift_type: str = "INSTANT",
+    max_radius: float = 7.0,
     is_tier_2: bool = False,
     is_campus_only: bool = False,
-    target_college: str = None
+    target_college: str = None,
+    display_role: str = None  # Optional label for the push title (e.g. boosted gigs); skill checks always use role_category
 ):
     db = SessionLocal()
+    title_role = display_role or role_category
     try:
         # 1. Scan for ALL online partners in the city
         partners = db.query(models.PartnerProfile).filter(
             models.PartnerProfile.is_online == True,
-            models.PartnerProfile.wallet_balance >= -100.00 # 🛑 NEGATIVE BALANCE BLOCKER
+            models.PartnerProfile.wallet_balance >= -100.00  # 🛑 NEGATIVE BALANCE BLOCKER
         ).all()
+
         for p in partners:
             # 2. Campus Logic: If it's a student gig, block non-students
             if is_campus_only:
                 if not p.is_student or p.college_name != target_college:
                     continue
-            
+
             # 3. TIER 2 SKILL LOCK
             if is_tier_2:
                 if not p.skills or role_category not in p.skills:
-                    continue 
-            
-            # 4. 📍 THE RADAR PING
+                    continue
+
+            # 4. 📍 DUAL-TIER RADAR PING (7 km INSTANT vs 13 km SCHEDULED)
             dist = calculate_distance(merchant_lat, merchant_lng, float(p.lat or 0), float(p.lng or 0))
 
-            # 🔥 FIX: The 7km geofence is back! No more global broadcasting.
-            if dist <= 7.0:
-                message = {
-                    "type": "NEW_SOS",
-                    "title": f"🚨 INSTANT GIG: {role_category}!",
-                    "shift_id": shift_id,
-                    "distance": round(dist, 2),
-                    "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
-                }
-                # Fire the ping to their phone!
+            if dist <= max_radius:
+                if shift_type == "SCHEDULED":
+                    message = {
+                        "type": "NEW_SCHEDULED_GIG",
+                        "title": f"📅 SCHEDULED GIG: {title_role}!",
+                        "shift_id": shift_id,
+                        "distance": round(dist, 2),
+                        "radius_tier": f"{max_radius}km",
+                        "message": "New planned shift nearby! Tap to view details and book. 📋"
+                    }
+                else:
+                    message = {
+                        "type": "NEW_SOS",
+                        "title": f"🚨 INSTANT GIG: {title_role}!",
+                        "shift_id": shift_id,
+                        "distance": round(dist, 2),
+                        "radius_tier": f"{max_radius}km",
+                        "message": "Fastest finger first! Tap to accept before it's gone. ⏳"
+                    }
+
+                # Fire the ping directly to the partner's device
                 await manager.send_personal_message(message, p.user_id)
 
     finally:
         db.close()
 
-# Create Shift API Endpoint (Updated with Campus Logic)
+# Create Shift API Endpoint (v2.2.2 & v2.2.6: Dual-tier dispatch & Remote Override)
 @app.post("/shifts/", response_model=schemas.ShiftResponse)
 def create_shift(
     shift: schemas.ShiftCreate,
@@ -1184,7 +1329,6 @@ def create_shift(
     db: Session = Depends(get_db)
 ):
     # --- 🛑 20-MINUTE GEOFENCE TRAVEL TIME RULE ---
-    # Ensure the start time is at least 20 minutes in the future
     now = datetime.utcnow()
     time_diff = shift.start_time.replace(tzinfo=None) - now
 
@@ -1195,7 +1339,29 @@ def create_shift(
         )
     # ---------------------------------------------
 
-    # Merchant eh zone vadu ani theluskoni, aa shift ki same zone istham
+    # Pull the merchant's actual registered shop GPS from their profile
+    merchant_profile = db.query(models.MerchantProfile).filter(
+        models.MerchantProfile.user_id == shift.merchant_id
+    ).first()
+
+    merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
+    merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
+
+    # 🚀 v2.2.6 REMOTE OVERRIDE CALCULATION
+    is_remote = False
+    if shift.device_lat is not None and shift.device_lng is not None:
+        # Check distance between live phone and physical shop
+        dist_from_shop = calculate_distance(shift.device_lat, shift.device_lng, merchant_lat, merchant_lng)
+        if dist_from_shop > 0.5:  # Greater than 500 meters
+            is_remote = True
+
+    # Determine shift urgency type (explicit or inferred by start buffer)
+    shift_type = getattr(shift, "shift_type", "INSTANT") or "INSTANT"
+    shift_type = shift_type.upper()
+
+    # Dynamic radius selection: 7 km for instant, 13 km for scheduled
+    dispatch_radius = 13.0 if shift_type == "SCHEDULED" else 7.0
+
     merchant = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
     merchant_zone = merchant.zone if merchant else "TENALI"
 
@@ -1205,47 +1371,108 @@ def create_shift(
         pay_rate=shift.pay_rate,
         start_time=shift.start_time,
         end_time=shift.end_time,
+        shift_type=shift_type, # 🚀 v2.2.2 DUAL-TIER FLAG
         status="OPEN",
         is_campus_only=shift.is_campus_only,
         target_college=shift.target_college,
-        zone=merchant_zone
+        zone=merchant_zone,
+        is_remote_booking=is_remote # 🚀 v2.2.6 Flag injected here
     )
     db.add(db_shift)
     db.commit()
     db.refresh(db_shift)
 
-    # Pull the merchant's actual live GPS from their profile.
-    merchant_profile = db.query(models.MerchantProfile).filter(
-        models.MerchantProfile.user_id == shift.merchant_id
+    # 🚀 TIER 1 VS TIER 2 DETECTOR (DYNAMIC v2.2.1 ENGINE)
+    role_entry = db.query(models.RoleCatalog).filter(
+        models.RoleCatalog.role_name.ilike(db_shift.role_category),
+        models.RoleCatalog.is_active == True
     ).first()
 
-    merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
-    merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
+    is_tier_2 = (role_entry.tier == 2) if role_entry else False
 
-    # 🚀 TIER 1 VS TIER 2 DETECTOR
-    TIER_1_ROLES = [
-        "Service Boy", "Kitchen Helper", "Dishwasher", "Stock Loader",
-        "Bag Packer", "Event Setup Crew", "Ticket Checker", "Warehouse Packer",
-        "Xerox/Print Boy", "Queue Manager", "Floor Sweeper", "Vehicle Washer",
-        "Fabric Sorter", "Measurement Assistant"
-    ]
-
-    # If the requested role is NOT in the Tier 1 list, it requires verified skills!
-    is_tier_2 = db_shift.role_category not in TIER_1_ROLES
-
-    # Fire the Rapido Dispatch Radar
+    # 🚀 v2.2.2 DUAL-TIER DISPATCH CALL
     background_tasks.add_task(
         dispatch_shift_notifications,
-        db_shift.id,
-        merchant_lat,
-        merchant_lng,
-        db_shift.role_category,
-        is_tier_2,
-        db_shift.is_campus_only,
-        db_shift.target_college
+        shift_id=db_shift.id,
+        merchant_lat=merchant_lat,  # 📍 STRICTLY SHOP COORDINATES
+        merchant_lng=merchant_lng,  # 📍 STRICTLY SHOP COORDINATES
+        role_category=db_shift.role_category,
+        shift_type=shift_type,
+        max_radius=dispatch_radius,
+        is_tier_2=is_tier_2,
+        is_campus_only=db_shift.is_campus_only,
+        target_college=db_shift.target_college
     )
 
     return db_shift
+
+# --- 🚀 [v2.2.3] DYNAMIC BOOST ENGINE ---
+@app.post("/shifts/{shift_id}/boost")
+def apply_shift_boost(
+    shift_id: int,
+    request: schemas.ShiftBoostRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only merchants can boost shifts.")
+
+    merchant_id = int(current_user.get("sub"))
+
+    shift = db.query(models.Shift).filter(
+        models.Shift.id == shift_id,
+        models.Shift.merchant_id == merchant_id
+    ).first()
+
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found or unauthorized.")
+
+    if shift.status != "UNMATCHED_PENDING_BOOST":
+        raise HTTPException(status_code=400, detail="This shift is not eligible for a boost.")
+
+    # 1. Apply the financial incentive
+    shift.pay_rate = float(shift.pay_rate) + request.boost_amount
+
+    # 2. Reset the clock! Reopen the shift and update created_at to trigger a fresh 300s countdown
+    shift.status = "OPEN"
+    shift.created_at = datetime.utcnow()
+
+    db.commit()
+    db.refresh(shift)
+
+    # 3. Pull Merchant GPS for the Radar ping
+    merchant_profile = db.query(models.MerchantProfile).filter(
+        models.MerchantProfile.user_id == merchant_id
+    ).first()
+    merchant_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
+    merchant_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
+
+    # 4. Fire the Rapido Dispatch Radar again (with the higher pay!)
+    role_entry = db.query(models.RoleCatalog).filter(
+        models.RoleCatalog.role_name.ilike(shift.role_category),
+        models.RoleCatalog.is_active == True
+    ).first()
+    is_tier_2 = (role_entry.tier == 2) if role_entry else False
+
+    background_tasks.add_task(
+        dispatch_shift_notifications,
+        shift_id=shift.id,
+        merchant_lat=merchant_lat,
+        merchant_lng=merchant_lng,
+        role_category=shift.role_category,  # Real role name, so the Tier 2 skill lock still matches
+        shift_type=shift.shift_type,
+        max_radius=7.0,  # Instant gigs stick to 7km
+        is_tier_2=is_tier_2,
+        is_campus_only=shift.is_campus_only,
+        target_college=shift.target_college,
+        display_role=f"🔥 BOOSTED: {shift.role_category} (₹{shift.pay_rate})"  # Visual flag for Partners
+    )
+
+    return {
+        "message": f"Boost applied! Shift pay increased to ₹{shift.pay_rate} and re-broadcasted to local partners.",
+        "new_pay_rate": shift.pay_rate
+    }
 
 # Get all shifts (LOCKED TO PARTNER'S CITY)
 @app.get("/shifts/")
@@ -1254,27 +1481,34 @@ def get_all_shifts(
     current_user: dict = Depends(get_current_user_token)
 ):
     user_id = int(current_user.get("sub"))
-
-    # 1. Find the exact city of the Partner looking at the Job Board
     user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user or not user.city:
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
+
+    if not user or not partner_profile:
         return []
 
+    # 🛑 v2.2.7 ROAMING BLOCKER
+    if getattr(partner_profile, "roaming_status", "ACTIVE") == "RESTRICTED":
+        raise HTTPException(
+            status_code=403,
+            detail="Your account is locked due to roaming. Please submit a Zone Transfer request."
+        )
+
     # 🛑 NEGATIVE BALANCE BLOCKER
-    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
-    if partner_profile and float(partner_profile.wallet_balance) < -100.00:
+    if float(partner_profile.wallet_balance) < -100.00:
         # If they are blocked, return a special error code so the frontend can show the "Recharge" screen
         raise HTTPException(
             status_code=402, # 402 Payment Required
             detail="Low Balance! Please recharge your wallet to view and accept jobs."
         )
 
-    partner_city = user.city
+    # 🚀 Use their live roaming city, NOT their permanent registration city
+    live_partner_city = partner_profile.city
 
-    # 2. Find all local Merchants registered in that exact same city
+    # Find all local Merchants registered in that city
     local_merchants = db.query(models.User.id).filter(
         models.User.role == "MERCHANT",
-        models.User.city == partner_city
+        models.User.city == live_partner_city
     ).all()
     local_merchant_ids = [merchant[0] for merchant in local_merchants]
 
@@ -1282,7 +1516,7 @@ def get_all_shifts(
     if not local_merchant_ids:
         return []
 
-    # 3. Fetch only open shifts posted by those local merchants
+    # Fetch only open shifts posted by those local merchants
     shifts = db.query(models.Shift).filter(
         models.Shift.merchant_id.in_(local_merchant_ids),
         models.Shift.status == "OPEN"
@@ -1413,20 +1647,41 @@ def update_partner_status(
         raise HTTPException(status_code=403, detail="Not authorized.")
 
     partner_id = int(current_user.get("sub"))
-    profile = db.query(models.PartnerProfile).filter(
-        models.PartnerProfile.user_id == partner_id
-    ).first()
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    user = db.query(models.User).filter(models.User.id == partner_id).first()
 
-    if not profile:
+    if not profile or not user:
         raise HTTPException(status_code=404, detail="Profile not found.")
 
-    profile.is_online = status_data.is_online
+    # 🚀 v2.2.7: INTRA-ZONE vs INTER-ZONE ROAMING LOGIC
     if status_data.lat is not None and status_data.lng is not None:
-        profile.lat = status_data.lat
-        profile.lng = status_data.lng
+        live_city, live_zone = get_nearest_city_and_zone(status_data.lat, status_data.lng)
 
+        # Backfill legacy users missing a zone
+        if not user.zone:
+            user.zone = live_zone
+
+        if live_zone.strip().lower() != user.zone.strip().lower():
+            # 🛑 INTER-ZONE BREACH: Lock the account
+            profile.roaming_status = "RESTRICTED"
+            profile.is_online = False
+            profile.lat = status_data.lat
+            profile.lng = status_data.lng
+            db.commit()
+            raise HTTPException(
+                status_code=403,
+                detail=f"RESTRICTED_ROAMING: You have entered {live_zone}. Please request a Zone Transfer to accept local gigs."
+            )
+        else:
+            # ✅ INTRA-ZONE ROAMING: Dynamically update their active city so they see local gigs instantly
+            profile.roaming_status = "ACTIVE"
+            profile.city = live_city
+            profile.lat = status_data.lat
+            profile.lng = status_data.lng
+
+    profile.is_online = status_data.is_online
     db.commit()
-    return {"message": "Status updated", "is_online": profile.is_online}
+    return {"message": "Status updated", "is_online": profile.is_online, "active_city": profile.city}
 
     # --- PARTNER PHASE 2 ACTIVATION ---
 @app.patch("/partner/profile/activate")
@@ -1903,11 +2158,11 @@ def check_in_shift(
 
 # 2. 🔒 SECURE Check-Out & Escrow Payout API Endpoint (MERCHANT ONLY)
 @app.post("/bookings/{booking_id}/check-out")
-def check_out_shift(
+async def check_out_shift(  # 🚀 Made async for Razorpay API call
     booking_id: int, 
     payment_mode: str = "CASH", 
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user_token) # <-- SECURITY GATE
+    current_user: dict = Depends(get_current_user_token)
 ):
     if current_user.get("role") != "MERCHANT":
         raise HTTPException(status_code=403, detail="Only Merchants can end a shift.")
@@ -1928,17 +2183,19 @@ def check_out_shift(
     booking.payout_status = "COMPLETED"
     shift.status = "COMPLETED"
 
-    # --- 💰 ESCROW FINANCIAL CALCULATION ---
+    # --- 💰 v2.2.9: ESCROW FINANCIAL SETTLEMENT ---
     total_pay = float(shift.pay_rate)
-    commission = round(total_pay * PLATFORM_COMMISSION_RATE, 2) 
+    commission = 1.00  # 🚀 Disruptive flat ₹1 fee
     partner_amt = total_pay - commission
 
     partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+    
+    utr_reference = f"{payment_mode}_" + str(int(datetime.utcnow().timestamp()))
 
-    # LOGIC 1: CASH PAYMENT
+    # LOGIC 1: CASH PAYMENT (Offline Settlement)
     if payment_mode == "CASH":
-        # Merchant pays Partner physical cash. Platform silently deducts commission from Partner Wallet.
         if commission > 0 and partner_profile:
+            # Deduct the ₹1 platform fee from their prepaid wallet
             partner_profile.wallet_balance = float(partner_profile.wallet_balance) - commission
             wallet_ledger = models.WalletTransaction(
                 partner_id=booking.partner_id,
@@ -1948,26 +2205,35 @@ def check_out_shift(
             )
             db.add(wallet_ledger)
 
-    # LOGIC 2: UPI ESCROW PAYMENT
+    # LOGIC 2: UPI ESCROW PAYMENT (Razorpay Route Settlement)
     elif payment_mode == "UPI":
-        # Merchant pays Platform via UPI. Platform takes cut, adds remainder to Partner Wallet.
         if partner_profile:
+            # Trigger the actual bank transfer via Razorpay API
+            bank_id = partner_profile.bank_account_no or partner_profile.upi_id or "PENDING_BANK_ID"
+            settlement_id = await execute_razorpay_route_transfer(
+                partner_bank_id=bank_id,
+                amount=partner_amt,
+                description=f"Payout for Shift #{shift.id}"
+            )
+            utr_reference = settlement_id # Replace timestamp with official bank settlement ID
+
+            # Log the successful deposit into the platform ledger
             partner_profile.wallet_balance = float(partner_profile.wallet_balance) + partner_amt
             wallet_ledger = models.WalletTransaction(
                 partner_id=booking.partner_id,
                 amount=partner_amt, 
                 transaction_type="GIG_PAYOUT",
-                description=f"Payout for Shift #{shift.id} (UPI Escrow)"
+                description=f"Escrow Payout for Shift #{shift.id} (Ref: {settlement_id})"
             )
             db.add(wallet_ledger)
 
-    # Record the master transaction
+    # Record the master transaction for Super Admin tracking
     db_transaction = models.Transaction(
         booking_id=booking.id,
         total_amount=total_pay,
         platform_commission=commission,
         partner_payout=partner_amt,
-        utr_no=f"{payment_mode}_" + str(int(datetime.utcnow().timestamp()))
+        utr_no=utr_reference
     )
     db.add(db_transaction)
 
@@ -1975,10 +2241,11 @@ def check_out_shift(
     db.refresh(booking)
     
     return {
-        "message": f"Gig completed successfully via {payment_mode}!",
+        "message": f"Gig completed! ₹{partner_amt} routed to partner. Platform retained ₹1.00.",
         "total_amount": total_pay,
         "platform_commission": commission,
         "partner_payout": partner_amt,
+        "utr_reference": utr_reference,
         "payout_status": booking.payout_status
     }
 
@@ -2461,7 +2728,7 @@ def invite_zonal_manager(
         "user_id": new_user.id
     }
 
-# --- SUPER ADMIN MASTER DASHBOARD STATS ---
+# --- SUPER ADMIN MASTER DASHBOARD & FINANCIAL STATS ---
 @app.get("/admin/dashboard-stats", response_model=schemas.AdminDashboardResponse)
 def get_admin_dashboard_stats(
     db: Session = Depends(get_db), 
@@ -2471,9 +2738,16 @@ def get_admin_dashboard_stats(
     if current_user.get("role") != "ADMIN":
         raise HTTPException(status_code=403, detail="Super Admin access required.")
 
-    # 1. Sum up EVERY platform commission ever collected
+    # 1. Financial Ledger Calculations
+    # Sum of all ₹1 fees retained by the platform
     total_rev = db.query(func.sum(models.Transaction.platform_commission)).scalar() or 0.0
     
+    # Sum of all payouts sent to partners
+    total_partner_payouts = db.query(func.sum(models.Transaction.partner_payout)).scalar() or 0.0
+    
+    # Total Escrow Processed (Total Revenue + Total Partner Payouts)
+    total_escrow_processed = total_rev + total_partner_payouts
+
     # 2. Total active users across all cities
     merchants_count = db.query(models.User).filter(models.User.role == "MERCHANT").count()
     partners_count = db.query(models.User).filter(models.User.role == "PARTNER").count()
@@ -2488,11 +2762,32 @@ def get_admin_dashboard_stats(
 
     return {
         "total_revenue": float(total_rev),
+        "total_partner_payouts": float(total_partner_payouts), # New field for UI
+        "total_escrow_processed": float(total_escrow_processed), # New field for UI
         "total_merchants": merchants_count,
         "total_partners": partners_count,
         "active_gigs_count": active_gigs,
         "recent_transactions": recent_txs
     }
+
+# --- 🚀 SUPER ADMIN: LIVE SHIFT MONITOR ---
+@app.get("/admin/shifts/active")
+def get_all_active_shifts_admin(
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Gatekeeper: Only Super Admin
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    # Fetch all shifts that are not yet COMPLETED or CANCELLED
+    active_statuses = ["OPEN", "ACCEPTED", "IN_PROGRESS", "UNMATCHED_PENDING_BOOST", "EXPIRED_SCHEDULED"]
+    
+    shifts = db.query(models.Shift).filter(
+        models.Shift.status.in_(active_statuses)
+    ).order_by(models.Shift.id.desc()).all()
+    
+    return shifts
 
 # --- 🚀 [v1.3-4] ACTIVE TERRITORIES ENDPOINT ---
 @app.get("/admin/active-territories")
@@ -2540,6 +2835,223 @@ def get_active_territories(db: Session = Depends(get_db), current_user: dict = D
 
     # Convert the dictionary to a list for the frontend
     return [{"zone": k, **v} for k, v in territories.items()]
+
+# ==========================================
+#      VERSION 1.6: DYNAMIC AD ENGINE
+# ==========================================
+
+@app.post("/admin/ads", response_model=schemas.CampaignResponse)
+def create_campaign(
+    campaign: schemas.CampaignCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    # Security: Only Super Admin can schedule platform-wide advertisements
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required to schedule ads.")
+
+    new_campaign = models.Campaign(**campaign.dict())
+    db.add(new_campaign)
+    db.commit()
+    db.refresh(new_campaign)
+    return new_campaign
+
+@app.get("/ads/active")
+def get_active_ad(
+    role: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token) 
+):
+    now = datetime.utcnow()
+    
+    # Query for an active ad matching the requested role and current time window
+    campaign = db.query(models.Campaign).filter(
+        models.Campaign.target_dashboard == role.upper(),
+        models.Campaign.is_active == True,
+        models.Campaign.start_date <= now,
+        models.Campaign.end_date >= now
+    ).order_by(models.Campaign.id.desc()).first() # Gets the most recently added valid campaign
+
+    if not campaign:
+        # Graceful degradation: Frontend will hide the ad banner if has_ad is false
+        return {"has_ad": False, "ad": None}
+
+    return {
+        "has_ad": True,
+        "ad": {
+            "id": campaign.id,
+            "sponsor_name": campaign.sponsor_name,
+            "banner_image_url": campaign.banner_image_url,
+            "redirect_url": campaign.redirect_url
+        }
+    }
+
+# ==========================================
+#      VERSION 1.6: INCIDENT REPORTING
+# ==========================================
+
+@app.post("/incidents/report")
+async def report_incident(
+    partner_id: int = Form(...),
+    category: str = Form(...),
+    text_description: str = Form(""),
+    audio_file: UploadFile = File(None),
+    video_file: UploadFile = File(None),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+
+
+
+    # Gatekeeper: Only Merchants can report incidents
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only merchants can report incidents.")
+    
+    merchant_id = int(current_user.get("sub"))
+    
+    # 1. Process & Save Audio Voice Note
+    audio_url = None
+    if audio_file:
+        audio_path = f"static/uploads/incident_audio_{merchant_id}_{int(datetime.utcnow().timestamp())}.m4a"
+        with open(audio_path, "wb") as buffer:
+            shutil.copyfileobj(audio_file.file, buffer)
+        audio_url = f"/{audio_path}"
+        
+    # 2. Process & Save CCTV Video Evidence
+    video_url = None
+    if video_file:
+        video_path = f"static/uploads/incident_video_{merchant_id}_{int(datetime.utcnow().timestamp())}_{video_file.filename}"
+        with open(video_path, "wb") as buffer:
+            shutil.copyfileobj(video_file.file, buffer)
+        video_url = f"/{video_path}"
+        
+    # 3. Auto-Route to the correct City Manager
+    merchant_user = db.query(models.User).filter(models.User.id == merchant_id).first()
+    local_manager = db.query(models.User).filter(
+        models.User.role == "MANAGER", 
+        models.User.city == merchant_user.city
+    ).first()
+    manager_id = local_manager.id if local_manager else None
+
+    # 4. Save to Database
+    new_incident = models.Incident(
+        merchant_id=merchant_id,
+        partner_id=partner_id,
+        manager_id=manager_id,
+        category=category,
+        text_description=text_description,
+        audio_url=audio_url,
+        video_url=video_url,
+        status="PENDING_MANAGER"
+    )
+    db.add(new_incident)
+    db.commit()
+    db.refresh(new_incident)
+    
+    return {
+        "message": "Incident reported successfully. Evidence securely vaulted and routed to local management.", 
+        "incident_id": new_incident.id
+    }
+
+# ==========================================
+#   TASK 1.6.4: ANTI-COLLUSION & CONTAINMENT
+# ==========================================
+
+# 1. Manager Route: View assigned incidents
+@app.get("/manager/incidents")
+def get_manager_incidents(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+    
+    manager_id = int(current_user.get("sub"))
+    incidents = db.query(models.Incident).filter(
+        models.Incident.manager_id == manager_id,
+        models.Incident.status == "PENDING_MANAGER"
+    ).order_by(models.Incident.id.desc()).all()
+    
+    return incidents
+
+# 2. 🚨 THE INTERCEPTOR HOOK (Manager Action)
+@app.patch("/manager/incidents/{incident_id}/action")
+def manager_incident_action(
+    incident_id: int, 
+    req: schemas.IncidentActionRequest, 
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MANAGER":
+        raise HTTPException(status_code=403, detail="Not authorized.")
+        
+    incident = db.query(models.Incident).filter(models.Incident.id == incident_id).first()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found.")
+
+    SEVERE_TAGS = ["Theft / Financial Loss", "Assault / Harassment"]
+
+    # 🛑 THE TRAP: If a manager tries to REJECT a severe incident
+    if req.action == "REJECTED" and incident.category in SEVERE_TAGS:
+        incident.status = "ESCALATED_ADMIN"
+        db.commit()
+        # Note: In a real-time setup, we would fire a WebSocket event to the Admin dashboard here.
+        return {
+            "message": "SECURITY ALERT: Severe incident rejection intercepted. Automatically escalated to Super Admin for review.",
+            "status": "ESCALATED_ADMIN"
+        }
+        
+    # Otherwise, process normally
+    incident.status = req.action
+    db.commit()
+    return {"message": f"Incident marked as {req.action}.", "status": incident.status}
+
+# 3. Admin Route: View Escalated & All Incidents
+@app.get("/admin/incidents")
+def get_all_incidents(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+        
+    # Fetch all incidents, but put ESCALATED_ADMIN ones at the very top
+    incidents = db.query(models.Incident).order_by(
+        (models.Incident.status == 'ESCALATED_ADMIN').desc(), 
+        models.Incident.id.desc()
+    ).all()
+    
+    return incidents
+
+# 4. 🛑 ADMIN CONTAINMENT SWITCH (The Kill Switch)
+@app.post("/admin/containment/freeze")
+def freeze_account(
+    req: schemas.FreezeRequest, 
+    db: Session = Depends(get_db), 
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+        
+    user = db.query(models.User).filter(models.User.id == req.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+        
+    # Route the freeze command to the correct profile table based on their role
+    profile = None
+    if user.role == "PARTNER":
+        profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == req.user_id).first()
+    elif user.role == "MANAGER":
+        profile = db.query(models.ManagerProfile).filter(models.ManagerProfile.user_id == req.user_id).first()
+    elif user.role == "MERCHANT":
+        profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == req.user_id).first()
+
+    if profile:
+        # Applying the global "HOLD" status instantly locks them out based on our existing login gatekeeper
+        profile.verification_status = "HOLD"
+        
+        # Force offline if it's a partner
+        if hasattr(profile, 'is_online'):
+            profile.is_online = False
+            
+        db.commit()
+        return {"message": f"Containment successful. {user.role} #{req.user_id} has been frozen. Reason logged: {req.reason}"}
+        
+    raise HTTPException(status_code=400, detail="Profile not found for containment.")
 
 # --- ZONAL MANAGER ROUTE: SEARCH CITY MANAGERS ---
 @app.get("/zonal-manager/search")
@@ -3071,11 +3583,13 @@ def trigger_proxy_call(
         raise HTTPException(status_code=500, detail="Failed to initiate secure call. Check your Twilio credentials.")
 
 
-# --- 🚀 CLOUD TELEPHONY: THE TWIML BRIDGE WEBHOOK ---
+# --- 🚀 CLOUD TELEPHONY: THE TWIML BRIDGE WEBHOOK (v2.2.8 Upgraded) ---
 @app.post("/twilio/bridge/{booking_id}")
 @app.get("/twilio/bridge/{booking_id}")
 def twilio_bridge_call(booking_id: int, target: str, db: Session = Depends(get_db)):
     booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
     shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
 
     # Determine who Twilio needs to dial next
@@ -3086,17 +3600,115 @@ def twilio_bridge_call(booking_id: int, target: str, db: Session = Depends(get_d
 
     target_phone = f"+91{target_user.phone}"
 
-    # Step 3: Respond to Twilio with XML instructing it to Dial the other person
+    # 🚀 v2.2.8: record="record-from-answer" forces Twilio to record the call
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
     <Response>
-        <Say>Connecting you securely via Tenali Gig. Please hold.</Say>
-        <Dial callerId="{TWILIO_PHONE_NUMBER}">
+        <Say>Connecting you securely via Tenali Gig. This call is recorded for safety and quality purposes.</Say>
+        <Dial callerId="{TWILIO_PHONE_NUMBER}" record="record-from-answer" recordingStatusCallback="{NGROK_BASE_URL}/twilio/recording-callback/{booking_id}">
             <Number>{target_phone}</Number>
         </Dial>
     </Response>
     """
-    
     return Response(content=twiml, media_type="application/xml")
+
+# --- 🚀 v2.2.8: TWILIO RECORDING SAVER WEBHOOK ---
+@app.post("/twilio/recording-callback/{booking_id}")
+async def twilio_recording_callback(
+    booking_id: int,
+    RecordingUrl: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    # Twilio hits this endpoint automatically when a call hangs up.
+    # Only accept genuine Twilio recording links so nobody can inject arbitrary URLs into the audit trail.
+    if not RecordingUrl.startswith("https://api.twilio.com/"):
+        raise HTTPException(status_code=400, detail="Invalid recording URL")
+
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if booking:
+        current_logs = list(booking.call_recordings) if booking.call_recordings else []
+        recording_mp3 = RecordingUrl + ".mp3" # Ensure it saves as playable audio
+        if recording_mp3 not in current_logs: # Twilio can retry a callback - don't store duplicates
+            current_logs.append(recording_mp3)
+            booking.call_recordings = current_logs
+
+            # NOTE: In production, download this MP3 to an AWS S3 bucket immediately
+            # so you aren't paying Twilio's monthly storage fees.
+            db.commit()
+    return Response(status_code=200)
+
+# --- 🚀 v2.2.8: PLATFORM CHAT LEDGER ---
+@app.post("/bookings/{booking_id}/chat", response_model=schemas.ChatMessageResponse)
+async def send_chat_message(
+    booking_id: int,
+    chat: schemas.ChatMessageCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    sender_id = int(current_user.get("sub"))
+
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found")
+
+    # Security: Only the specific Merchant and Partner can chat
+    if sender_id not in [booking.partner_id, shift.merchant_id]:
+        raise HTTPException(status_code=403, detail="Not authorized to chat in this booking")
+
+    # 1. Save to uneditable database ledger
+    new_message = models.BookingChatMessage(
+        booking_id=booking_id,
+        sender_id=sender_id,
+        message_text=chat.message_text
+    )
+    db.add(new_message)
+    db.commit()
+    db.refresh(new_message)
+
+    # 2. Push real-time alert to the other party's phone
+    #    (the message is already saved, so a dropped websocket must not fail the request)
+    target_id = shift.merchant_id if sender_id == booking.partner_id else booking.partner_id
+    try:
+        await manager.send_personal_message({
+            "type": "NEW_CHAT_MESSAGE",
+            "booking_id": booking_id,
+            "sender_id": sender_id,
+            "message": chat.message_text,
+            "timestamp": new_message.created_at.isoformat()
+        }, target_id)
+    except Exception as e:
+        print(f"Chat push failed for user {target_id}: {e}")
+
+    return new_message
+
+@app.get("/bookings/{booking_id}/chat", response_model=List[schemas.ChatMessageResponse])
+def get_chat_history(
+    booking_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    user_id = int(current_user.get("sub"))
+    user_role = current_user.get("role")
+
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found")
+
+    # Allow the participants OR a Manager to view the history for dispute resolution
+    if user_id not in [booking.partner_id, shift.merchant_id] and user_role not in ["MANAGER", "ADMIN", "ZONAL_MANAGER"]:
+        raise HTTPException(status_code=403, detail="Not authorized to view this chat log")
+
+    messages = db.query(models.BookingChatMessage).filter(
+        models.BookingChatMessage.booking_id == booking_id
+    ).order_by(models.BookingChatMessage.created_at.asc()).all()
+
+    return messages
 
 # ==========================================
 #      VERSION 1.1: TRUST & SAFETY ENGINE
@@ -3186,6 +3798,64 @@ def cancel_booking(
         raise HTTPException(status_code=403, detail="Unauthorized.")
 
 
+# --- 🚀 [v2.2.3] 300-SECOND INSTANT MATCH TIMEOUT SWEEP ---
+@app.post("/admin/cron/instant-timeout")
+def execute_instant_match_timeout(db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    # Find shifts exactly 5 minutes (300 seconds) old
+    timeout_threshold = now - timedelta(seconds=300)
+
+    # Target: INSTANT shifts still OPEN past the 5-minute mark
+    unmatched_shifts = db.query(models.Shift).filter(
+        models.Shift.shift_type == "INSTANT",
+        models.Shift.status == "OPEN",
+        models.Shift.created_at <= timeout_threshold
+    ).all()
+
+    timeout_count = 0
+    for shift in unmatched_shifts:
+        # 🛑 20-MINUTE GEOFENCE PRE-BOOKING SAFEGUARD
+        time_until_start = shift.start_time.replace(tzinfo=None) - now
+
+        if time_until_start < timedelta(minutes=20):
+            # Too close to start time: Force a reschedule instead of a boost
+            shift.status = "EXPIRED_SCHEDULED"
+        else:
+            # Still time left: Halt broadcast and ask merchant for a Boost
+            shift.status = "UNMATCHED_PENDING_BOOST"
+
+        timeout_count += 1
+
+        # NOTE: In production, trigger a Firebase push notification or WebSocket
+        # ping to the Merchant's phone here so the Boost UI pops up instantly.
+
+    db.commit()
+    return {"message": f"Timeout sweep complete. {timeout_count} instant shifts halted for boosting."}
+
+# --- 🚀 [v2.2.4] SCHEDULED SHIFT EXPIRATION SWEEP ---
+@app.post("/admin/cron/expired-shifts-sweep")
+def execute_expired_scheduled_sweep(db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+
+    # Target: SCHEDULED shifts still OPEN past their planned start_time
+    expired_shifts = db.query(models.Shift).filter(
+        models.Shift.shift_type == "SCHEDULED",
+        models.Shift.status == "OPEN",
+        models.Shift.start_time <= now
+    ).all()
+
+    expired_count = 0
+    for shift in expired_shifts:
+        # Halt the broadcast and flag for merchant intervention
+        shift.status = "EXPIRED_SCHEDULED"
+        expired_count += 1
+
+        # NOTE: In production, trigger a Firebase push notification or WebSocket
+        # ping to the Merchant alerting them to reschedule and boost the pay rate.
+
+    db.commit()
+    return {"message": f"Sweep complete. {expired_count} scheduled shifts expired and await rescheduling."}
+
 # --- 🚀 [v1.2-3] THE GHOST PARTNER TIMEOUT SWEEP ---
 @app.post("/admin/cron/ghost-timeout")
 def execute_ghost_partner_sweep(db: Session = Depends(get_db)):
@@ -3236,3 +3906,186 @@ def execute_ghost_partner_sweep(db: Session = Depends(get_db)):
         
     db.commit()
     return {"message": f"Sweep complete. {ghost_count} ghost partners penalized and shifts reopened."}
+
+# --- 🚀 [v2.2.5] 30-MINUTE AUTO-CHECKOUT ESCROW SWEEP ---
+@app.post("/admin/cron/auto-checkout")
+def execute_auto_checkout_sweep(db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+
+    # Target: Shifts that ended over 30 minutes ago but are still IN_PROGRESS
+    checkout_threshold = now - timedelta(minutes=30)
+
+    auto_checkout_shifts = db.query(models.Shift).filter(
+        models.Shift.status == "IN_PROGRESS",
+        models.Shift.end_time <= checkout_threshold
+    ).all()
+
+    checkout_count = 0
+    for shift in auto_checkout_shifts:
+        booking = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.shift_id == shift.id,
+            models.ShiftBooking.payout_status == "PENDING"
+        ).first()
+
+        if not booking:
+            continue
+
+        # 1. Update Lifecycle States
+        booking.check_out_time = now
+        booking.payout_status = "COMPLETED"
+        shift.status = "COMPLETED"
+
+        # 2. 💰 FLAT ₹1 PLATFORM MICRO-COMMISSION ESCROW LOGIC
+        total_pay = float(shift.pay_rate)
+        commission = 1.00  # Flat ₹1 fee
+        partner_amt = total_pay - commission
+
+        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+
+        if partner_profile:
+            # Execute automated digital escrow release to the partner's wallet
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) + partner_amt
+
+            wallet_ledger = models.WalletTransaction(
+                partner_id=booking.partner_id,
+                amount=partner_amt,
+                transaction_type="GIG_PAYOUT",
+                description=f"Auto-Payout for Shift #{shift.id} (Escrow Released)"
+            )
+            db.add(wallet_ledger)
+
+        # 3. Record master transaction audit trail
+        db_transaction = models.Transaction(
+            booking_id=booking.id,
+            total_amount=total_pay,
+            platform_commission=commission,
+            partner_payout=partner_amt,
+            utr_no=f"AUTO_UPI_{int(now.timestamp())}"
+        )
+        db.add(db_transaction)
+
+        checkout_count += 1
+
+    db.commit()
+    return {"message": f"Auto-checkout sweep complete. {checkout_count} shifts closed and escrow funds disbursed."}
+
+# --- 🚀 [v2.2.7] PARTNER: REQUEST TRANSFER ---
+@app.post("/partner/request-zone-transfer", response_model=schemas.ZoneTransferResponse)
+def request_zone_transfer(
+    request: schemas.ZoneTransferCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    partner_id = int(current_user.get("sub"))
+    user = db.query(models.User).filter(models.User.id == partner_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if not user.zone:
+        raise HTTPException(
+            status_code=400,
+            detail="Your current zone hasn't been detected yet. Please go online once so we can detect it, then request a transfer."
+        )
+
+    # Match the requested zone against the official zone list (case-insensitive)
+    target_zone = next(
+        (z for z in ZONE_MAPPING.keys() if z.lower() == request.target_zone.strip().lower()),
+        None
+    )
+    if not target_zone:
+        raise HTTPException(status_code=400, detail="Unknown target zone.")
+    if target_zone.lower() == user.zone.strip().lower():
+        raise HTTPException(status_code=400, detail="You are already in this zone.")
+
+    # Check for existing pending request
+    existing_req = db.query(models.ZoneTransferRequest).filter(
+        models.ZoneTransferRequest.partner_id == partner_id,
+        models.ZoneTransferRequest.status == "PENDING"
+    ).first()
+    if existing_req:
+        raise HTTPException(status_code=400, detail="You already have a pending transfer request.")
+
+    transfer = models.ZoneTransferRequest(
+        partner_id=partner_id,
+        from_zone=user.zone,
+        to_zone=target_zone
+    )
+    db.add(transfer)
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+# --- 🚀 [v2.2.7] ZONAL MANAGER: VIEW PENDING TRANSFERS ---
+@app.get("/zonal-manager/transfers/pending")
+def get_pending_transfers(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    zm_id = int(current_user.get("sub"))
+    zm_profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zm_id).first()
+    if not zm_profile:
+        raise HTTPException(status_code=404, detail="Zonal Manager profile not found.")
+
+    # Fetch all PENDING transfer requests where the TARGET zone is this Zonal Manager's assigned zone
+    transfers = db.query(models.ZoneTransferRequest).filter(
+        models.ZoneTransferRequest.to_zone == zm_profile.assigned_zone,
+        models.ZoneTransferRequest.status == "PENDING"
+    ).all()
+
+    results = []
+    for t in transfers:
+        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == t.partner_id).first()
+        if partner_profile:
+            results.append({
+                "transfer_id": t.id,
+                "partner_id": t.partner_id,
+                "partner_name": partner_profile.full_name,
+                "from_zone": t.from_zone,
+                "to_zone": t.to_zone,
+                "rating": getattr(partner_profile, "rating", 5.0),
+                "created_at": t.created_at
+            })
+
+    return results
+
+# --- 🚀 [v2.2.7] ZONAL MANAGER: APPROVE TRANSFER ---
+@app.patch("/zonal-manager/transfers/{transfer_id}/approve")
+def approve_zone_transfer(
+    transfer_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ZONAL_MANAGER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    zm_id = int(current_user.get("sub"))
+    zm_profile = db.query(models.ZonalManagerProfile).filter(models.ZonalManagerProfile.user_id == zm_id).first()
+    if not zm_profile:
+        raise HTTPException(status_code=404, detail="Zonal Manager profile not found.")
+
+    transfer = db.query(models.ZoneTransferRequest).filter(models.ZoneTransferRequest.id == transfer_id).first()
+    if not transfer or transfer.status != "PENDING":
+        raise HTTPException(status_code=404, detail="Transfer request not found or already processed.")
+
+    # Ensure the Zonal Manager is approving a transfer INTO their own territory
+    if (transfer.to_zone or "").strip().lower() != zm_profile.assigned_zone.strip().lower():
+        raise HTTPException(status_code=403, detail="You can only approve transfers into your assigned zone.")
+
+    partner_user = db.query(models.User).filter(models.User.id == transfer.partner_id).first()
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == transfer.partner_id).first()
+    if not partner_user or not partner_profile:
+        raise HTTPException(status_code=404, detail="Partner not found.")
+
+    # Execute Migration
+    transfer.status = "APPROVED"
+    partner_user.zone = transfer.to_zone
+    partner_profile.roaming_status = "ACTIVE"
+
+    db.commit()
+    return {"message": "Migration approved. Partner has been successfully transferred to your zone."}
