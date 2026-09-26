@@ -1525,6 +1525,11 @@ def get_all_shifts(
     if not user or not partner_profile:
         return []
 
+    # 🛑 MPTC-1: OFFLINE DATA LEAK BLOCKER
+    # If the partner is marked offline, instantly return an empty board.
+    if not partner_profile.is_online:
+        return []
+
     # 🛑 v2.2.7 ROAMING BLOCKER
     if getattr(partner_profile, "roaming_status", "ACTIVE") == "RESTRICTED":
         raise HTTPException(
