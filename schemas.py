@@ -1,6 +1,6 @@
 from typing import Optional, List
-from pydantic import BaseModel, Field, EmailStr
-from datetime import datetime
+from pydantic import BaseModel, Field, EmailStr, model_validator
+from datetime import datetime, timedelta
 from typing import Optional
 # Flutter app nunchi backend ki pampiche data
 class UserCreate(BaseModel):
@@ -32,6 +32,26 @@ class ShiftCreate(BaseModel):
     target_college: Optional[str] = None
     device_lat: Optional[float] = None # 🚀 v2.2.6 Live Phone GPS
     device_lng: Optional[float] = None # 🚀 v2.2.6 Live Phone GPS
+
+    # 🛑 MTC-3: 1-Hour Minimum Shift Validation (Pydantic v2)
+    @model_validator(mode='after')
+    def check_time_difference(self):
+        if self.start_time and self.end_time:
+            # Strip timezone info if present to allow clean math
+            start_clean = self.start_time.replace(tzinfo=None)
+            end_clean = self.end_time.replace(tzinfo=None)
+
+            shift_duration = end_clean - start_clean
+
+            # Reject if the duration is less than 60 minutes
+            if shift_duration < timedelta(hours=1):
+                raise ValueError("Invalid shift duration! The minimum allowed working time is 1 hour.")
+
+            # Reject if end_time is before start_time
+            if end_clean <= start_clean:
+                raise ValueError("End time must be strictly after the start time.")
+
+        return self
 
 class ShiftResponse(BaseModel):
     id: int

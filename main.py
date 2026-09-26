@@ -915,9 +915,19 @@ def get_db():
         db.close()
 
 # Token valid ah kadda check chese function (Idi paina undali)
-def get_current_user_token(token: str = Depends(oauth2_scheme)):
+def get_current_user_token(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
     try:
         payload = jwt.decode(token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
+        user_id = int(payload.get("sub"))
+
+        # 🔒 MTC-1: Verify this token matches the active session in the database
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        if not user or user.current_session_token != token:
+            raise HTTPException(
+                status_code=401,
+                detail="Session expired. You logged in on another device."
+            )
+
         return payload
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid token. Please login again.")
@@ -994,6 +1004,11 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     access_token = auth.create_access_token(
         data={"sub": str(user.id), "role": user.role, "training_completed": training_status}
     )
+
+    # 🔒 MTC-1: Save the active session token
+    user.current_session_token = access_token
+    db.commit()
+
     return {"access_token": access_token, "token_type": "bearer"}
 
 @app.post("/partner/register")
@@ -1078,7 +1093,11 @@ def verify_partner_otp(request: schemas.OTPVerify, db: Session = Depends(get_db)
     access_token = auth.create_access_token(
         data={"sub": str(user.id), "role": user.role, "training_completed": training_status}
     )
-    
+
+    # 🔒 MTC-1: Save the active session token
+    user.current_session_token = access_token
+    db.commit()
+
     # Clear the OTP after successful login
     del mock_otp_store[request.phone]
     
@@ -1129,7 +1148,11 @@ def verify_merchant_otp(request: schemas.OTPVerify, db: Session = Depends(get_db
     access_token = auth.create_access_token(
         data={"sub": str(user.id), "role": user.role}
     )
-    
+
+    # 🔒 MTC-1: Save the active session token to prevent multi-device login
+    user.current_session_token = access_token
+    db.commit()
+
     # Clean up the OTP
     del mock_otp_store[request.phone]
     
@@ -1258,6 +1281,20 @@ def add_role_to_catalog(
     db.commit()
     db.refresh(new_role)
     return new_role
+
+# 🚀 MTC-5: CLEAN DROPDOWN LIST FOR MOBILE APP
+@app.get("/categories")
+def get_mobile_job_categories(db: Session = Depends(get_db)):
+    # Fetch only active roles
+    roles = db.query(models.RoleCatalog.role_name).filter(
+        models.RoleCatalog.is_active == True
+    ).order_by(models.RoleCatalog.role_name.asc()).all()
+
+    # Extract just the string names from the tuples returned by SQLAlchemy
+    # This turns [('Dishwasher',), ('Stock Loader',)] into ['Dishwasher', 'Stock Loader']
+    category_list = [role[0] for role in roles]
+
+    return {"categories": category_list}
 
 # --- RAPIDO STYLE DUAL-TIER DISPATCH RADAR (v2.2.2) ---
 async def dispatch_shift_notifications(
@@ -1428,7 +1465,8 @@ def apply_shift_boost(
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found or unauthorized.")
 
-    if shift.status != "UNMATCHED_PENDING_BOOST":
+    # 🛑 MTC-2: Allow the merchant to boost the shift if it has been marked as EXPIRED
+    if shift.status not in ["UNMATCHED_PENDING_BOOST", "EXPIRED"]:
         raise HTTPException(status_code=400, detail="This shift is not eligible for a boost.")
 
     # 1. Apply the financial incentive
@@ -2780,8 +2818,8 @@ def get_all_active_shifts_admin(
     if current_user.get("role") != "ADMIN":
         raise HTTPException(status_code=403, detail="Super Admin access required.")
 
-    # Fetch all shifts that are not yet COMPLETED or CANCELLED
-    active_statuses = ["OPEN", "ACCEPTED", "IN_PROGRESS", "UNMATCHED_PENDING_BOOST", "EXPIRED_SCHEDULED"]
+    # 🛑 MTC-2: Added "EXPIRED" to the list so admins can still track unattended gigs
+    active_statuses = ["OPEN", "ACCEPTED", "IN_PROGRESS", "UNMATCHED_PENDING_BOOST", "EXPIRED_SCHEDULED", "EXPIRED"]
     
     shifts = db.query(models.Shift).filter(
         models.Shift.status.in_(active_statuses)
@@ -3808,29 +3846,18 @@ def execute_instant_match_timeout(db: Session = Depends(get_db)):
     # Target: INSTANT shifts still OPEN past the 5-minute mark
     unmatched_shifts = db.query(models.Shift).filter(
         models.Shift.shift_type == "INSTANT",
-        models.Shift.status == "OPEN",
+        models.Shift.status == "OPEN", # OPEN is your equivalent of PENDING
         models.Shift.created_at <= timeout_threshold
     ).all()
 
     timeout_count = 0
     for shift in unmatched_shifts:
-        # 🛑 20-MINUTE GEOFENCE PRE-BOOKING SAFEGUARD
-        time_until_start = shift.start_time.replace(tzinfo=None) - now
-
-        if time_until_start < timedelta(minutes=20):
-            # Too close to start time: Force a reschedule instead of a boost
-            shift.status = "EXPIRED_SCHEDULED"
-        else:
-            # Still time left: Halt broadcast and ask merchant for a Boost
-            shift.status = "UNMATCHED_PENDING_BOOST"
-
+        # 🛑 MTC-2: Explicitly flag as EXPIRED so the React Native frontend can trigger the modal
+        shift.status = "EXPIRED"
         timeout_count += 1
 
-        # NOTE: In production, trigger a Firebase push notification or WebSocket
-        # ping to the Merchant's phone here so the Boost UI pops up instantly.
-
     db.commit()
-    return {"message": f"Timeout sweep complete. {timeout_count} instant shifts halted for boosting."}
+    return {"message": f"Timeout sweep complete. {timeout_count} instant shifts marked as EXPIRED."}
 
 # --- 🚀 [v2.2.4] SCHEDULED SHIFT EXPIRATION SWEEP ---
 @app.post("/admin/cron/expired-shifts-sweep")

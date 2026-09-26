@@ -16,6 +16,9 @@ class User(Base):
     city = Column(String, index=True, nullable=True) # e.g., "TENALI"
     business_type = Column(String(50), nullable=True)
     
+    # 🔒 MTC-1: ACTIVE SESSION TRACKING
+    current_session_token = Column(String, nullable=True)
+    
     # 🕒 TIMESTAMP TRACKING
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
