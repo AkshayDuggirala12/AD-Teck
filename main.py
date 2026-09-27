@@ -1512,6 +1512,22 @@ def apply_shift_boost(
         "new_pay_rate": shift.pay_rate
     }
 
+# --- 🚀 MTC-2: LIGHTWEIGHT STATUS POLL FOR RADAR ---
+@app.get("/shifts/{shift_id}/status")
+def get_shift_status(
+    shift_id: int, 
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    shift = db.query(models.Shift).filter(models.Shift.id == shift_id).first()
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found")
+        
+    return {
+        "status": shift.status,
+        "created_at": shift.created_at.isoformat()
+    }
+
 # Get all shifts (LOCKED TO PARTNER'S CITY)
 @app.get("/shifts/")
 def get_all_shifts(
