@@ -72,6 +72,9 @@ class PartnerProfile(Base):
 
     roaming_status = Column(String(50), default="ACTIVE") # 🚀 v2.2.7 Roaming Lock
 
+    # 🚀 PTC-6: 8-minute training-video timelock after too many cancellations
+    hold_until = Column(DateTime, nullable=True)
+
 # 3. Manager Profiles Table
 class ManagerProfile(Base):
     __tablename__ = "manager_profiles"
@@ -143,6 +146,9 @@ class ShiftBooking(Base):
     check_out_time = Column(DateTime)
     payout_status = Column(String(20), default="PENDING")
 
+    # 🚀 PTC-6: When the partner accepted (60-second grace period + daily cancellation counts)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
     # 🚀 v2.2.8: Twilio Call Recording Audit Array
     call_recordings = Column(JSON, default=list)
 
@@ -187,6 +193,12 @@ class MerchantProfile(Base):
     selfie_image = Column(String(255), nullable=True)
     # 🚀 [v1.4-1] Soft Reject / Correction Loop
     correction_notes = Column(String(500), nullable=True)
+
+    # 💰 MTC-10: The Merchant's Postpaid Wallet Balance (For Tracking Debts/Fees)
+    wallet_balance = Column(Numeric(10, 2), default=0.00)
+
+    # 🚀 PTC-6: 8-minute training-video timelock after too many cancellations
+    hold_until = Column(DateTime, nullable=True)
 
 # 8. Zonal Manager (Macro-Zone Head) Profiles
 class ZonalManagerProfile(Base):

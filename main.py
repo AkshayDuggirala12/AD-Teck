@@ -2357,23 +2357,43 @@ async def check_out_shift(  # 🚀 Made async for Razorpay API call
     booking.payout_status = "COMPLETED"
     shift.status = "COMPLETED"
 
-    # --- 💰 v2.2.9: ESCROW FINANCIAL SETTLEMENT ---
+    # --- 💰 Sramasetu Dynamic Escrow Settlement ---
+    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    
+    # Check if the Partner has completed any OTHER gigs today
+    # (the current booking is excluded, otherwise it would count itself and the first-gig fee would never apply)
+    completed_today = db.query(models.ShiftBooking).filter(
+        models.ShiftBooking.partner_id == booking.partner_id,
+        models.ShiftBooking.id != booking.id,
+        models.ShiftBooking.payout_status == "COMPLETED",
+        models.ShiftBooking.check_out_time >= today_start
+    ).count()
+    
+    # Sramasetu Fee Logic
+    partner_fee = 1.00 if completed_today == 0 else 0.00
+    merchant_fee = 1.00 # Merchant always pays ₹1 per gig
+    
     total_pay = float(shift.pay_rate)
-    commission = 1.00  # 🚀 Disruptive flat ₹1 fee
-    partner_amt = total_pay - commission
+    partner_amt = total_pay - partner_fee
+    platform_commission = merchant_fee + partner_fee
 
     partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+    merchant_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
     
     utr_reference = f"{payment_mode}_" + str(int(datetime.utcnow().timestamp()))
 
-    # LOGIC 1: CASH PAYMENT (Offline Settlement)
+    # LOGIC 1: CASH PAYMENT (Offline Settlement / Postpaid Debt)
     if payment_mode == "CASH":
-        if commission > 0 and partner_profile:
-            # Deduct the ₹1 platform fee from their prepaid wallet
-            partner_profile.wallet_balance = float(partner_profile.wallet_balance) - commission
+        if merchant_profile:
+            # Drop merchant wallet into negative balance
+            merchant_profile.wallet_balance = float(merchant_profile.wallet_balance or 0.0) - merchant_fee
+            
+        if partner_profile and partner_fee > 0:
+            # Drop partner wallet into negative balance
+            partner_profile.wallet_balance = float(partner_profile.wallet_balance) - partner_fee
             wallet_ledger = models.WalletTransaction(
                 partner_id=booking.partner_id,
-                amount=-commission, 
+                amount=-partner_fee, 
                 transaction_type="COMMISSION_FEE",
                 description=f"Platform fee for Shift #{shift.id} (Cash gig)"
             )
@@ -2382,16 +2402,14 @@ async def check_out_shift(  # 🚀 Made async for Razorpay API call
     # LOGIC 2: UPI ESCROW PAYMENT (Razorpay Route Settlement)
     elif payment_mode == "UPI":
         if partner_profile:
-            # Trigger the actual bank transfer via Razorpay API
             bank_id = partner_profile.bank_account_no or partner_profile.upi_id or "PENDING_BANK_ID"
             settlement_id = await execute_razorpay_route_transfer(
                 partner_bank_id=bank_id,
-                amount=partner_amt,
+                amount=partner_amt, # Partner receives Gig Pay minus ₹1 (first gig of the day only)
                 description=f"Payout for Shift #{shift.id}"
             )
-            utr_reference = settlement_id # Replace timestamp with official bank settlement ID
+            utr_reference = settlement_id
 
-            # Log the successful deposit into the platform ledger
             partner_profile.wallet_balance = float(partner_profile.wallet_balance) + partner_amt
             wallet_ledger = models.WalletTransaction(
                 partner_id=booking.partner_id,
@@ -2405,7 +2423,7 @@ async def check_out_shift(  # 🚀 Made async for Razorpay API call
     db_transaction = models.Transaction(
         booking_id=booking.id,
         total_amount=total_pay,
-        platform_commission=commission,
+        platform_commission=platform_commission,
         partner_payout=partner_amt,
         utr_no=utr_reference
     )
@@ -2415,9 +2433,9 @@ async def check_out_shift(  # 🚀 Made async for Razorpay API call
     db.refresh(booking)
     
     return {
-        "message": f"Gig completed! ₹{partner_amt} routed to partner. Platform retained ₹1.00.",
+        "message": f"Gig completed! ₹{partner_amt} routed to partner. Platform retained ₹{platform_commission}.",
         "total_amount": total_pay,
-        "platform_commission": commission,
+        "platform_commission": platform_commission,
         "partner_payout": partner_amt,
         "utr_reference": utr_reference,
         "payout_status": booking.payout_status
@@ -2563,12 +2581,76 @@ def recharge_partner_wallet(
         "new_balance": float(profile.wallet_balance)
     }
 
-# --- 🚀 PENALTY BOX: AUTO-HEALING ENDPOINT ---
-@app.post("/partner/heal")
-def heal_partner_account(
+# --- 🚀 MERCHANT WALLET & RECHARGE GATEWAY ---
+@app.get("/merchant/wallet")
+def get_merchant_wallet(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only Merchants can view their wallet.")
+
+    merchant_id = int(current_user.get("sub"))
+    profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+
+    if not profile:
+        raise HTTPException(status_code=404, detail="Merchant profile not found.")
+
+    # Fetch ledger history (reusing WalletTransaction table, partner_id safely stores the user's ID)
+    transactions = db.query(models.WalletTransaction).filter(
+        models.WalletTransaction.partner_id == merchant_id
+    ).order_by(models.WalletTransaction.id.desc()).limit(20).all()
+
+    history = [{
+        "id": t.id,
+        "amount": float(t.amount),
+        "type": t.transaction_type,
+        "description": t.description,
+        "date": t.created_at.strftime("%d %b %Y, %I:%M %p") if t.created_at else "Unknown"
+    } for t in transactions]
+
+    return {
+        "wallet_balance": float(profile.wallet_balance or 0.0),
+        "transactions": history
+    }
+
+@app.post("/merchant/wallet/recharge")
+def recharge_merchant_wallet(
+    amount: float,
+    payment_ref: str, 
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_token)
 ):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only Merchants can recharge.")
+        
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Recharge amount must be greater than zero.")
+
+    merchant_id = int(current_user.get("sub"))
+    profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+
+    # Add the funds to clear negative debt
+    current_bal = float(profile.wallet_balance or 0.0)
+    profile.wallet_balance = current_bal + amount
+
+    wallet_ledger = models.WalletTransaction(
+        partner_id=merchant_id, 
+        amount=amount, 
+        transaction_type="RECHARGE",
+        description=f"Wallet top-up via UPI (Ref: {payment_ref})"
+    )
+    db.add(wallet_ledger)
+    db.commit()
+    
+    return {
+        "message": f"Successfully recharged ₹{amount}. Your new balance is ₹{profile.wallet_balance}.",
+        "new_balance": float(profile.wallet_balance)
+    }
+
+# --- 🚀 AUTOMATED PENALTY HEALING ENDPOINTS ---
+@app.post("/partner/heal")
+def heal_partner_account(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
     if str(current_user.get("role")).upper() != "PARTNER":
         raise HTTPException(status_code=403, detail="Not authorized")
         
@@ -2579,21 +2661,64 @@ def heal_partner_account(
         raise HTTPException(status_code=404, detail="Profile not found")
         
     if profile.verification_status == "HOLD":
-        # 1. Restore the account
+        # 🚀 MATHEMATICAL TIMELOCK: Cannot bypass the 8-minute video!
+        if getattr(profile, 'hold_until', None) and datetime.utcnow() < profile.hold_until:
+            remaining_seconds = int((profile.hold_until - datetime.utcnow()).total_seconds())
+            raise HTTPException(
+                status_code=403, 
+                detail=f"Training incomplete. Please watch the video for {remaining_seconds} more seconds."
+            )
+
         profile.verification_status = "APPROVED"
+        profile.hold_until = None
         
-        # 2. Reset their strikes for the day!
-        # We rename today's cancellations so the counting engine ignores them.
+        # Reset strikes for the day
         cancelled_gigs = db.query(models.ShiftBooking).filter(
             models.ShiftBooking.partner_id == partner_id,
             models.ShiftBooking.payout_status == "CANCELLED_BY_PARTNER"
         ).all()
-        
         for gig in cancelled_gigs:
             gig.payout_status = "HEALED_CANCELLATION"
             
         db.commit()
-        return {"message": "Quiz passed! Account fully restored."}
+        return {"message": "Training completed! Account fully restored."}
+        
+    return {"message": "Account is already active."}
+
+@app.post("/merchant/heal")
+def heal_merchant_account(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if str(current_user.get("role")).upper() != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Not authorized")
+        
+    merchant_id = int(current_user.get("sub"))
+    profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == merchant_id).first()
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+        
+    if profile.verification_status == "HOLD":
+        # 🚀 MATHEMATICAL TIMELOCK
+        if getattr(profile, 'hold_until', None) and datetime.utcnow() < profile.hold_until:
+            remaining_seconds = int((profile.hold_until - datetime.utcnow()).total_seconds())
+            raise HTTPException(
+                status_code=403, 
+                detail=f"Training incomplete. Please watch the video for {remaining_seconds} more seconds."
+            )
+
+        profile.verification_status = "APPROVED"
+        profile.hold_until = None
+        
+        # Reset strikes
+        m_shifts = db.query(models.Shift.id).filter(models.Shift.merchant_id == merchant_id).subquery()
+        cancelled_gigs = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.shift_id.in_(m_shifts),
+            models.ShiftBooking.payout_status == "CANCELLED_BY_MERCHANT"
+        ).all()
+        for gig in cancelled_gigs:
+            gig.payout_status = "HEALED_CANCELLATION"
+            
+        db.commit()
+        return {"message": "Training completed! Account fully restored."}
         
     return {"message": "Account is already active."}
 
@@ -3890,6 +4015,8 @@ def get_chat_history(
 @app.post("/bookings/{booking_id}/cancel")
 def cancel_booking(
     booking_id: int, 
+    lat: Optional[float] = None, # 🚀 Anti-Collusion GPS
+    lng: Optional[float] = None, # 🚀 Anti-Collusion GPS
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_token)
 ):
@@ -3905,66 +4032,106 @@ def cancel_booking(
     if shift.status == "COMPLETED" or booking.check_out_time:
         raise HTTPException(status_code=400, detail="Cannot cancel a completed gig.")
 
-    # Time calculation to determine late penalties
-    accepted_time = datetime.utcnow() - timedelta(minutes=6) # Simulated fallback time
-    elapsed_minutes = int((datetime.utcnow() - accepted_time).total_seconds() / 60)
+    merchant_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == shift.merchant_id).first()
+    partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
 
-    # 🛑 1. MERCHANT CANCELLATION PENALTY
+    # 🚀 1. Anti-Collusion GPS Detection
+    is_collusion = False
+    if lat and lng and merchant_profile and merchant_profile.lat and merchant_profile.lng:
+        distance_km = calculate_distance(lat, lng, float(merchant_profile.lat), float(merchant_profile.lng))
+        if distance_km <= 0.200: # Within 200 meters of the shop
+            is_collusion = True
+
+    # Calculate exact elapsed time since the booking was accepted
+    accepted_time = getattr(booking, 'created_at', None) or (datetime.utcnow() - timedelta(minutes=6))
+    elapsed_seconds = (datetime.utcnow() - accepted_time).total_seconds()
+
+    # 🛑 MERCHANT CANCELLATION PENALTY ENGINE
     if user_role == "MERCHANT":
         if shift.merchant_id != user_id:
             raise HTTPException(status_code=403, detail="Not your shift.")
             
         penalty_amount = 0.0
-        
-        if elapsed_minutes > 5:
-            # ₹1 per minute fine compensating the Partner
-            penalty_amount = float(elapsed_minutes * 1.0)
-            partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
+        rating_drop = 0.0
+        msg = "Gig cancelled."
+
+        if is_collusion:
+            penalty_amount = 1.0 # Force the platform fee deduction
+            msg = "Suspicious Cancellation Detected. Platform fee of ₹1 deducted."
+        elif elapsed_seconds > 60: # 🚀 60-Second Grace Period
+            penalty_amount = 2.0
+            rating_drop = 1.0
+            msg = "Gig cancelled after 60-second grace period. You were fined -₹2 and your rating dropped."
             
-            if partner_profile:
-                partner_profile.wallet_balance = float(partner_profile.wallet_balance) + penalty_amount
-                wallet_ledger = models.WalletTransaction(
-                    partner_id=booking.partner_id,
-                    amount=penalty_amount, 
-                    transaction_type="COMPENSATION",
-                    description=f"Merchant late cancellation compensation for Shift #{shift.id}"
-                )
-                db.add(wallet_ledger)
+        if merchant_profile:
+            if penalty_amount > 0:
+                merchant_profile.wallet_balance = float(merchant_profile.wallet_balance or 0.0) - penalty_amount
+            if rating_drop > 0:
+                merchant_profile.rating = max(1.0, float(getattr(merchant_profile, 'rating', 5.0)) - rating_drop)
+
+        # Merchant Daily Limit Check (Max 3)
+        today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        m_shifts = db.query(models.Shift.id).filter(models.Shift.merchant_id == user_id).subquery()
+        cancels_today = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.shift_id.in_(m_shifts),
+            models.ShiftBooking.payout_status == "CANCELLED_BY_MERCHANT",
+            models.ShiftBooking.created_at >= today_start
+        ).count()
+
+        if cancels_today >= 2 and merchant_profile: # This makes it their 3rd
+            merchant_profile.verification_status = "HOLD"
+            merchant_profile.hold_until = datetime.utcnow() + timedelta(minutes=8) # 8 Minute Video Lock
+            msg = "🚨 ACCOUNT LOCKED: You exceeded 3 cancellations today. Complete the mandatory training video."
 
         shift.status = "CANCELLED"
-        booking.payout_status = "CANCELLED"
+        booking.payout_status = "CANCELLED_BY_MERCHANT"
         db.commit()
-        
-        msg = "Gig cancelled."
-        if penalty_amount > 0:
-            msg += f" You were fined ₹{penalty_amount} for cancelling after {elapsed_minutes} minutes."
         return {"message": msg}
 
-    # 🛑 2. PARTNER 3-STRIKE SYSTEM
+    # 🛑 PARTNER CANCELLATION PENALTY ENGINE
     elif user_role == "PARTNER":
         if booking.partner_id != user_id:
             raise HTTPException(status_code=403, detail="Not your booking.")
             
-        # Cancel booking and reopen the shift for others
+        today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        cancels_today = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.partner_id == user_id,
+            models.ShiftBooking.payout_status == "CANCELLED_BY_PARTNER",
+            models.ShiftBooking.created_at >= today_start
+        ).count()
+        
+        total_strikes = cancels_today + 1
+        penalty_amount = 0.0
+        rating_drop = 0.0
+
+        if is_collusion:
+            penalty_amount = 1.0 # Force platform fee
+
+        response_msg = f"Gig dropped. You have {max(0, 3 - total_strikes)} free cancellations left today."
+
+        # Partner Limit Check (Max 2 free)
+        if total_strikes >= 3:
+            penalty_amount += 2.0
+            rating_drop = 1.0
+            if partner_profile:
+                partner_profile.verification_status = "HOLD"
+                partner_profile.hold_until = datetime.utcnow() + timedelta(minutes=8) # 8 Minute Video Lock
+            response_msg = "🚨 ACCOUNT LOCKED: You exceeded 2 cancellations. You were fined -₹2. Complete the 8-minute training to restore."
+
+        if partner_profile:
+            if penalty_amount > 0:
+                partner_profile.wallet_balance = float(partner_profile.wallet_balance) - penalty_amount
+                wallet_ledger = models.WalletTransaction(
+                    partner_id=user_id, amount=-penalty_amount, transaction_type="CANCELLATION_FINE",
+                    description=f"Cancellation fine for Shift #{shift.id}"
+                )
+                db.add(wallet_ledger)
+            if rating_drop > 0:
+                partner_profile.rating = max(1.0, float(getattr(partner_profile, 'rating', 5.0)) - rating_drop)
+            
         booking.payout_status = "CANCELLED_BY_PARTNER"
         shift.status = "OPEN"
         shift.partner_id = None 
-        
-        # Count today's cancellations
-        cancellations_today = db.query(models.ShiftBooking).filter(
-            models.ShiftBooking.partner_id == user_id,
-            models.ShiftBooking.payout_status == "CANCELLED_BY_PARTNER"
-        ).count()
-        
-        total_strikes = cancellations_today + 1
-        partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == user_id).first()
-        
-        response_msg = f"Gig dropped. You have {3 - total_strikes} cancellations left today."
-        
-        if total_strikes >= 3:
-            partner_profile.verification_status = "HOLD"
-            response_msg = "🚨 ACCOUNT LOCKED: You have exceeded 2 cancellations today. Please complete the mandatory training video to restore your account."
-            
         db.commit()
         return {"message": response_msg, "strikes": total_strikes}
 
@@ -4098,10 +4265,22 @@ def execute_auto_checkout_sweep(db: Session = Depends(get_db)):
         booking.payout_status = "COMPLETED"
         shift.status = "COMPLETED"
 
-        # 2. 💰 FLAT ₹1 PLATFORM MICRO-COMMISSION ESCROW LOGIC
+        # 2. 💰 DYNAMIC ESCROW LOGIC (Checking for first gig of day)
+        # The current booking is excluded so it doesn't count itself
+        today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        completed_today = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.partner_id == booking.partner_id,
+            models.ShiftBooking.id != booking.id,
+            models.ShiftBooking.payout_status == "COMPLETED",
+            models.ShiftBooking.check_out_time >= today_start
+        ).count()
+
+        partner_fee = 1.00 if completed_today == 0 else 0.00
+        merchant_fee = 1.00
+        
         total_pay = float(shift.pay_rate)
-        commission = 1.00  # Flat ₹1 fee
-        partner_amt = total_pay - commission
+        partner_amt = total_pay - partner_fee
+        platform_commission = merchant_fee + partner_fee
 
         partner_profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == booking.partner_id).first()
 
@@ -4109,19 +4288,28 @@ def execute_auto_checkout_sweep(db: Session = Depends(get_db)):
             # Execute automated digital escrow release to the partner's wallet
             partner_profile.wallet_balance = float(partner_profile.wallet_balance) + partner_amt
 
-            wallet_ledger = models.WalletTransaction(
+            if partner_fee > 0:
+                wallet_ledger = models.WalletTransaction(
+                    partner_id=booking.partner_id,
+                    amount=-partner_fee,
+                    transaction_type="COMMISSION_FEE",
+                    description=f"Platform fee for Shift #{shift.id} (Auto-checkout)"
+                )
+                db.add(wallet_ledger)
+
+            payout_ledger = models.WalletTransaction(
                 partner_id=booking.partner_id,
                 amount=partner_amt,
                 transaction_type="GIG_PAYOUT",
                 description=f"Auto-Payout for Shift #{shift.id} (Escrow Released)"
             )
-            db.add(wallet_ledger)
+            db.add(payout_ledger)
 
         # 3. Record master transaction audit trail
         db_transaction = models.Transaction(
             booking_id=booking.id,
             total_amount=total_pay,
-            platform_commission=commission,
+            platform_commission=platform_commission,
             partner_payout=partner_amt,
             utr_no=f"AUTO_UPI_{int(now.timestamp())}"
         )
