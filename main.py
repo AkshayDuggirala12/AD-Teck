@@ -52,29 +52,62 @@ def seed_role_catalog(db: Session):
         return  # Already seeded
 
     default_roles = [
-        # Food & Beverage / Restaurants
-        {"business_category": "RESTAURANT", "role_name": "Kitchen Helper", "tier": 1 },#unskilled
+        # 🏪 GROCERY STORE (Kirana / Provision Stores)
+        {"business_category": "GROCERY STORE", "role_name": "Shop Helper / Loader", "tier": 1},
+        {"business_category": "GROCERY STORE", "role_name": "Stock Arranger", "tier": 1},
+        {"business_category": "GROCERY STORE", "role_name": "Bill Estimator / Writer", "tier": 2}, # Skilled manual accountant
+        {"business_category": "GROCERY STORE", "role_name": "Delivery Boy", "tier": 2}, 
+
+        # 🖥️ CSC / MEE SEVA (Citizen Service Centers)
+        {"business_category": "CSC / MEE SEVA", "role_name": "Queue Manager / Token Issuer", "tier": 1},
+        {"business_category": "CSC / MEE SEVA", "role_name": "Data Entry Operator", "tier": 2}, # Needs computer literacy
+        {"business_category": "CSC / MEE SEVA", "role_name": "Form Filler / Typist", "tier": 2},
+
+        # 🏥 PHARMACY
+        {"business_category": "PHARMACY", "role_name": "Shelf Arranger / Cleaner", "tier": 1},
+        {"business_category": "PHARMACY", "role_name": "Skilled Pharmacist / Biller", "tier": 2}, # Needs prescription reading
+
+        # ⚕️ HOSPITAL
+        {"business_category": "HOSPITAL", "role_name": "Ward Boy / Attendant", "tier": 1},
+        {"business_category": "HOSPITAL", "role_name": "Wheelchair Assistant", "tier": 1},
+        {"business_category": "HOSPITAL", "role_name": "Receptionist / Data Entry", "tier": 2},
+
+        # 🛍️ RETAIL SHOP & SHOPPING MALL
+        {"business_category": "RETAIL SHOP", "role_name": "Store Sweeper / Cleaner", "tier": 1},
+        {"business_category": "RETAIL SHOP", "role_name": "Bag Packer / Loader", "tier": 1},
+        {"business_category": "RETAIL SHOP", "role_name": "Salesman / Counter Staff", "tier": 2},
+        {"business_category": "RETAIL SHOP", "role_name": "Cashier", "tier": 2},
+        {"business_category": "SHOPPING MALL", "role_name": "Trolley Retriever", "tier": 1},
+        {"business_category": "SHOPPING MALL", "role_name": "Customer Support Desk", "tier": 2},
+
+        # 🍽️ RESTAURANT & CLOUD KITCHEN
+        {"business_category": "RESTAURANT", "role_name": "Kitchen Helper / Cleaner", "tier": 1},
         {"business_category": "RESTAURANT", "role_name": "Dishwasher", "tier": 1},
-        {"business_category": "RESTAURANT", "role_name": "Service Boy", "tier": 1},
-        {"business_category": "RESTAURANT", "role_name": "Chef/Cook", "tier": 2},
+        {"business_category": "RESTAURANT", "role_name": "Service Boy / Waiter", "tier": 1},
+        {"business_category": "RESTAURANT", "role_name": "Chef / Cook", "tier": 2},
         {"business_category": "RESTAURANT", "role_name": "Billing Operator", "tier": 2},
+        {"business_category": "CLOUD KITCHEN", "role_name": "Packaging Helper", "tier": 1},
+        {"business_category": "CLOUD KITCHEN", "role_name": "Inventory Manager", "tier": 2},
 
-        # Retail & Supermarkets
-        {"business_category": "RETAIL SHOP", "role_name": "Stock Loader", "tier": 1},
-        {"business_category": "RETAIL SHOP", "role_name": "Bag Packer", "tier": 1},
-        {"business_category": "RETAIL SHOP", "role_name": "Floor Sweeper", "tier": 1},
-        {"business_category": "RETAIL SHOP", "role_name": "Cashier / Counter Staff", "tier": 2},
+        # 🏭 WAREHOUSE & FACTORY
+        {"business_category": "WAREHOUSE", "role_name": "Goods Loader / Unloader", "tier": 1},
+        {"business_category": "WAREHOUSE", "role_name": "Sorting Helper", "tier": 1},
+        {"business_category": "WAREHOUSE", "role_name": "Inventory Scanner", "tier": 2},
+        {"business_category": "FACTORY", "role_name": "Assembly Line Helper", "tier": 1},
+        {"business_category": "FACTORY", "role_name": "Machine Operator", "tier": 2},
 
-        # Logistics & Warehousing
-        {"business_category": "WAREHOUSE", "role_name": "Warehouse Packer", "tier": 1},
-        {"business_category": "WAREHOUSE", "role_name": "Inventory Sorter", "tier": 1},
-        {"business_category": "WAREHOUSE", "role_name": "Forklift Operator", "tier": 2},
-
-        # Events & Venues
-        {"business_category": "EVENT VENUE", "role_name": "Event Setup Crew", "tier": 1},
-        {"business_category": "EVENT VENUE", "role_name": "Queue Manager", "tier": 1},
-        {"business_category": "EVENT VENUE", "role_name": "Ticket Checker", "tier": 1},
-        {"business_category": "EVENT VENUE", "role_name": "Audio/Light Technician", "tier": 2},
+        # 🎪 EVENT VENUE
+        {"business_category": "EVENT VENUE", "role_name": "Chair / Tent Setup Crew", "tier": 1},
+        {"business_category": "EVENT VENUE", "role_name": "Catering Helper / Server", "tier": 1},
+        {"business_category": "EVENT VENUE", "role_name": "Ticket Checker", "tier": 2},
+        {"business_category": "EVENT VENUE", "role_name": "Audio / Light Technician", "tier": 2},
+        
+        # 🏫 SCHOOL & COLLEGE
+        {"business_category": "SCHOOL", "role_name": "Peon / Bell Ringer", "tier": 1},
+        {"business_category": "SCHOOL", "role_name": "Bus Attendant", "tier": 1},
+        {"business_category": "SCHOOL", "role_name": "Office Clerk", "tier": 2},
+        {"business_category": "COLLEGE", "role_name": "Exam Invigilator", "tier": 2},
+        {"business_category": "COLLEGE", "role_name": "Library Assistant", "tier": 2},
     ]
 
     for item in default_roles:
@@ -957,11 +990,15 @@ def get_audit_logs(db: Session = Depends(get_db), current_user: dict = Depends(g
 
 # Database Reset Endpoint (Fresh tables with new columns)
 @app.get("/reset-db")
-def reset_database():
+def reset_database(db: Session = Depends(get_db)): # 🚀 FIX: Injected DB dependency
     # Idi patha tables anni delete chesi, kotha columns tho fresh ga create chesthundi
     models.Base.metadata.drop_all(bind=engine)
     models.Base.metadata.create_all(bind=engine)
-    return {"message": "Database reset successful! Fresh tables created."}
+    
+    # 🚀 FIX: Force the catalog to re-seed immediately after wiping the tables!
+    seed_role_catalog(db)
+    
+    return {"message": "Database reset successful! Fresh tables created and roles seeded."}
 
 # Login API Endpoint
 @app.post("/login", response_model=schemas.Token)
@@ -1465,8 +1502,15 @@ def apply_shift_boost(
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found or unauthorized.")
 
-    # 🛑 MTC-2: Allow the merchant to boost the shift if it has been marked as EXPIRED
-    if shift.status not in ["UNMATCHED_PENDING_BOOST", "EXPIRED"]:
+    # 🛑 MTC-3 FIX: Allow boost if explicitly EXPIRED, or if mathematically 5 minutes 
+    # have passed (in case the frontend timer beats the server's cron job sweep)
+    is_mathematically_expired = False
+    if shift.status == "OPEN" and shift.shift_type == "INSTANT":
+        time_elapsed = datetime.utcnow() - shift.created_at
+        if time_elapsed.total_seconds() >= 295:  # 295s gives a 5-second network grace buffer
+            is_mathematically_expired = True
+
+    if shift.status not in ["UNMATCHED_PENDING_BOOST", "EXPIRED"] and not is_mathematically_expired:
         raise HTTPException(status_code=400, detail="This shift is not eligible for a boost.")
 
     # 1. Apply the financial incentive
