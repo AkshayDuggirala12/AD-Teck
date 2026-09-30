@@ -1665,7 +1665,31 @@ def get_all_shifts(
         models.Shift.status == "OPEN"
     ).order_by(models.Shift.id.desc()).all()
 
-    return shifts
+    if not shifts:
+        return []
+
+    # 🚀 PTC-5 FIX: Inject merchant coordinates into the payload for the map!
+    # One query for all merchant profiles (avoids an N+1 query per shift)
+    merchant_ids = list({shift.merchant_id for shift in shifts})
+    profiles = db.query(models.MerchantProfile).filter(
+        models.MerchantProfile.user_id.in_(merchant_ids)
+    ).all()
+    profile_by_user = {p.user_id: p for p in profiles}
+
+    results = []
+    for shift in shifts:
+        merchant_profile = profile_by_user.get(shift.merchant_id)
+
+        m_lat = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
+        m_lng = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
+
+        # Keep EVERY existing shift field so nothing the frontend already reads disappears
+        shift_data = {c.name: getattr(shift, c.name) for c in shift.__table__.columns}
+        shift_data["merchant_lat"] = m_lat
+        shift_data["merchant_lng"] = m_lng
+        results.append(shift_data)
+
+    return results
 
 # Partner gig accept chesinappudu hit ayye route (WITH STRICT VALIDATION)
 # --- 🚀 [v1.2-1] RAPIDO "FASTEST FINGER FIRST" DB LOCK ---
