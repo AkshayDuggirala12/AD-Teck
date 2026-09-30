@@ -1400,6 +1400,7 @@ async def dispatch_shift_notifications(
 def create_shift(
     shift: schemas.ShiftCreate,
     background_tasks: BackgroundTasks,
+    confirm_duplicate: bool = False, # 🚀 MTC-4: Backend Validator Flag
     db: Session = Depends(get_db)
 ):
     # --- 🛑 20-MINUTE GEOFENCE TRAVEL TIME RULE ---
@@ -1412,6 +1413,19 @@ def create_shift(
             detail="Too soon! Please schedule the job at least 20 minutes from now to give the Partner time to travel to your location."
         )
     # ---------------------------------------------
+
+    # 🚀 MTC-4 FIX: BACKEND CONCURRENT GIG VALIDATOR
+    if not confirm_duplicate:
+        active_gigs = db.query(models.Shift).filter(
+            models.Shift.merchant_id == shift.merchant_id,
+            models.Shift.status.in_(["OPEN", "ACCEPTED", "IN_PROGRESS", "UNMATCHED_PENDING_BOOST"])
+        ).first()
+        
+        if active_gigs:
+            raise HTTPException(
+                status_code=409, # 409 Conflict
+                detail="ACTIVE_GIG_WARNING"
+            )
 
     # Pull the merchant's actual registered shop GPS from their profile
     merchant_profile = db.query(models.MerchantProfile).filter(
