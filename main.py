@@ -20,6 +20,10 @@ from twilio.rest import Client
 # Configuration / Setting for platform fee (0% for launch)
 PLATFORM_COMMISSION_RATE = 0.01  # Change to 0.01 later for 1%
 
+# 🚀 MTC-7: Sandbox Geofence Override for Developer Testing
+# Set to True to expand check-in radius from 200m to 5000m (5km) for single-device testing.
+DEV_TEST_MODE = True
+
 # --- CLOUD TELEPHONY (TWILIO) CONFIGURATION ---
 TWILIO_ACCOUNT_SID = "your_twilio_account_sid"
 TWILIO_AUTH_TOKEN = "your_twilio_auth_token"
@@ -2258,7 +2262,11 @@ def check_in_shift(
     # Calculate distance between the live device and the registered shop
     distance_km = calculate_distance(lat, lng, float(merchant_profile.lat), float(merchant_profile.lng))
     
-    if distance_km > 0.2:  # 0.2 km = 200 meters
+    # 🚀 MTC-7 FIX: Sandbox Override Logic
+    # 5.0 km for testing, 0.2 km (200 meters) for strict production security
+    max_allowed_distance = 5.0 if DEV_TEST_MODE else 0.2
+
+    if distance_km > max_allowed_distance:
         distance_meters = int(distance_km * 1000)
         raise HTTPException(
             status_code=403, 
