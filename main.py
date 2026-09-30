@@ -2172,7 +2172,10 @@ def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends
         "pay_rate": shift.pay_rate,
         "merchant_name": merchant_profile.business_name if merchant_profile else "Merchant", # 🔥 Changed to business_name
         "merchant_phone": merchant_user.phone if merchant_user else "N/A",
-        "merchant_address": merchant_profile.address if merchant_profile else "Tenali, Andhra Pradesh" # 🔥 Changed to address
+        "merchant_address": merchant_profile.address if merchant_profile else "Tenali, Andhra Pradesh", # 🔥 Changed to address
+        # 🚀 PTC-4: Inject the exact shop coordinates into the payload
+        "merchant_lat": float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375,
+        "merchant_lng": float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
     }
 
 
