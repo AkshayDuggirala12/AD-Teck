@@ -1581,10 +1581,32 @@ def get_shift_status(
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found")
         
-    return {
+    response_data = {
         "status": shift.status,
         "created_at": shift.created_at.isoformat()
     }
+
+    # 🚀 MTC-5 FIX: If accepted, attach the routing payload data
+    if shift.status in ["ACCEPTED", "IN_PROGRESS"] and shift.partner_id:
+        booking = db.query(models.ShiftBooking).filter(
+            models.ShiftBooking.shift_id == shift.id,
+            models.ShiftBooking.payout_status == "PENDING"
+        ).first()
+        
+        partner_profile = db.query(models.PartnerProfile).filter(
+            models.PartnerProfile.user_id == shift.partner_id
+        ).first()
+        
+        partner_user = db.query(models.User).filter(
+            models.User.id == shift.partner_id
+        ).first()
+
+        if booking and partner_profile and partner_user:
+            response_data["booking_id"] = booking.id
+            response_data["partner_name"] = partner_profile.full_name
+            response_data["partner_phone"] = partner_user.phone
+
+    return response_data
 
 # Get all shifts (LOCKED TO PARTNER'S CITY)
 @app.get("/shifts/")
