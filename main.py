@@ -1574,41 +1574,65 @@ def apply_shift_boost(
         "new_pay_rate": shift.pay_rate
     }
 
-# --- 🚀 MTC-2: LIGHTWEIGHT STATUS POLL FOR RADAR ---
+# --- 🚀 MTC-2 & MTC-11: ENHANCED STATUS POLL & ACTIVE LIFECYCLE CLOCK ---
 @app.get("/shifts/{shift_id}/status")
 def get_shift_status(
-    shift_id: int, 
+    shift_id: int,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_token)
 ):
     shift = db.query(models.Shift).filter(models.Shift.id == shift_id).first()
+
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found")
-        
+
+    now = datetime.utcnow()
+
     response_data = {
         "status": shift.status,
-        "created_at": shift.created_at.isoformat()
+        "created_at": shift.created_at.isoformat() if shift.created_at else None,
+        "server_time": now.isoformat(),
+        "start_time": shift.start_time.isoformat() if shift.start_time else None,
+        "end_time": shift.end_time.isoformat() if shift.end_time else None,
+        "remaining_seconds": 0,
+        "is_shift_completed": False
     }
 
-    # 🚀 MTC-5 FIX: If accepted, attach the routing payload data
+    # 🚀 Attach partner & live telemetry when shift is accepted or running
     if shift.status in ["ACCEPTED", "IN_PROGRESS"] and shift.partner_id:
         booking = db.query(models.ShiftBooking).filter(
             models.ShiftBooking.shift_id == shift.id,
             models.ShiftBooking.payout_status == "PENDING"
         ).first()
-        
+
         partner_profile = db.query(models.PartnerProfile).filter(
             models.PartnerProfile.user_id == shift.partner_id
         ).first()
-        
+
         partner_user = db.query(models.User).filter(
             models.User.id == shift.partner_id
+        ).first()
+
+        merchant_profile = db.query(models.MerchantProfile).filter(
+            models.MerchantProfile.user_id == shift.merchant_id
         ).first()
 
         if booking and partner_profile and partner_user:
             response_data["booking_id"] = booking.id
             response_data["partner_name"] = partner_profile.full_name
             response_data["partner_phone"] = partner_user.phone
+            response_data["partner_lat"] = float(partner_profile.lat) if partner_profile.lat else None
+            response_data["partner_lng"] = float(partner_profile.lng) if partner_profile.lng else None
+            response_data["shop_lat"] = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
+            response_data["shop_lng"] = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
+            response_data["check_in_time"] = booking.check_in_time.isoformat() if booking.check_in_time else None
+
+            # Calculate server-authoritative remaining seconds once checked in
+            if shift.status == "IN_PROGRESS" and shift.end_time:
+                clean_end = shift.end_time.replace(tzinfo=None)
+                remaining = int((clean_end - now).total_seconds())
+                response_data["remaining_seconds"] = max(0, remaining)
+                response_data["is_shift_completed"] = remaining <= 0
 
     return response_data
 
@@ -2186,18 +2210,34 @@ def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends
     # 4. Fetch Merchant details for the Google Map
     merchant_profile = db.query(models.MerchantProfile).filter(models.MerchantProfile.user_id == shift.merchant_id).first()
     merchant_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
-    
+
+    now = datetime.utcnow()
+
+    remaining_secs = 0
+    is_completed = False
+
+    if shift.status == "IN_PROGRESS" and shift.end_time:
+        clean_end = shift.end_time.replace(tzinfo=None)
+        remaining = int((clean_end - now).total_seconds())
+        remaining_secs = max(0, remaining)
+        is_completed = remaining <= 0
+
     return {
         "id": booking.id,
         "shift_id": booking.shift_id,
-        "start_otp": booking.start_otp, # 🚀 NEW: Send OTP to Partner UI
-        "check_in_time": booking.check_in_time,
+        "status": shift.status,
+        "start_otp": booking.start_otp,
+        "start_time": shift.start_time.isoformat() if shift.start_time else None,
+        "end_time": shift.end_time.isoformat() if shift.end_time else None,
+        "check_in_time": booking.check_in_time.isoformat() if booking.check_in_time else None,
+        "server_time": now.isoformat(),
+        "remaining_seconds": remaining_secs,
+        "is_shift_completed": is_completed,
         "role_category": shift.role_category,
-        "pay_rate": shift.pay_rate,
-        "merchant_name": merchant_profile.business_name if merchant_profile else "Merchant", # 🔥 Changed to business_name
+        "pay_rate": float(shift.pay_rate),
+        "merchant_name": merchant_profile.business_name if merchant_profile else "Merchant",
         "merchant_phone": merchant_user.phone if merchant_user else "N/A",
-        "merchant_address": merchant_profile.address if merchant_profile else "Tenali, Andhra Pradesh", # 🔥 Changed to address
-        # 🚀 PTC-4: Inject the exact shop coordinates into the payload
+        "merchant_address": merchant_profile.address if merchant_profile else "Tenali, Andhra Pradesh",
         "merchant_lat": float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375,
         "merchant_lng": float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
     }
@@ -2215,34 +2255,47 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
         .order_by(models.Shift.id.desc())
         .all()
     )
+    now = datetime.utcnow()
+
     result = []
+
     for shift in shifts:
+        clean_end = shift.end_time.replace(tzinfo=None) if shift.end_time else None
+        remaining_secs = max(0, int((clean_end - now).total_seconds())) if (shift.status == "IN_PROGRESS" and clean_end) else 0
+
         shift_data = {
             "id": shift.id,
             "role_category": shift.role_category,
-            "pay_rate": shift.pay_rate,
+            "pay_rate": float(shift.pay_rate),
             "status": shift.status,
-            "start_time": shift.start_time,
+            "start_time": shift.start_time.isoformat() if shift.start_time else None,
+            "end_time": shift.end_time.isoformat() if shift.end_time else None,
+            "server_time": now.isoformat(),
+            "remaining_seconds": remaining_secs,
+            "is_shift_completed": (shift.status == "IN_PROGRESS" and remaining_secs <= 0),
             "partner": None,
-            "booking_id": None # 🚀 NEW: We need this so the Merchant can verify the OTP
+            "booking_id": None,
+            "check_in_time": None
         }
         if shift.partner_id:
             partner = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == shift.partner_id).first()
             partner_user = db.query(models.User).filter(models.User.id == shift.partner_id).first()
-            # 🚀 NEW: Fetch the active booking to get its ID
             booking = db.query(models.ShiftBooking).filter(
                 models.ShiftBooking.shift_id == shift.id,
                 models.ShiftBooking.payout_status == "PENDING"
             ).first()
-            
+
             if booking:
                 shift_data["booking_id"] = booking.id
+                shift_data["check_in_time"] = booking.check_in_time.isoformat() if booking.check_in_time else None
             if partner and partner_user:
                 shift_data["partner"] = {
                     "name": partner.full_name,
                     "phone": partner_user.phone,
                     "aadhaar_no": partner.aadhaar_no,
                     "selfie": None,
+                    "lat": float(partner.lat) if partner.lat else None,
+                    "lng": float(partner.lng) if partner.lng else None
                 }
         result.append(shift_data)
     return result
