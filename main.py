@@ -2532,36 +2532,138 @@ def rate_completed_gig(
     db.commit()
     return {"message": "Rating submitted successfully. Thank you!"}
 
-# --- EARNINGS & WALLET API ---
-@app.get("/earnings/", response_model=schemas.EarningsResponse)
-def get_partner_earnings(
+# --- EARNINGS & WALLET API (UPGRADED FOR SPRINT 1.7) ---
+@app.get("/earnings/")
+def get_partner_earnings_summary(
     db: Session = Depends(get_db),
-    token_data: dict = Depends(get_current_user_token) # Token tho security
+    token_data: dict = Depends(get_current_user_token)
 ):
-    # Only partners matrame idhi chudagalagali
+    # Only partners can view their earnings summary
     if token_data.get("role") != "PARTNER":
         raise HTTPException(status_code=403, detail="Only partners can view earnings!")
         
     partner_id = int(token_data.get("sub"))
     
-    # 1. Total Completed Shifts Count
+    # 1. Get Live Wallet Balance
+    profile = db.query(models.PartnerProfile).filter(models.PartnerProfile.user_id == partner_id).first()
+    wallet_balance = float(profile.wallet_balance) if profile and profile.wallet_balance else 0.0
+    
+    # 2. Total Lifetime Completed Shifts & Total Earnings
     completed_shifts = db.query(models.ShiftBooking).filter(
         models.ShiftBooking.partner_id == partner_id,
         models.ShiftBooking.payout_status == "COMPLETED"
     ).count()
     
-    # 2. Total Earnings Calculation (Transactions table nunchi sum chestunnam)
     total_amount = db.query(func.sum(models.Transaction.partner_payout)).join(
         models.ShiftBooking, models.Transaction.booking_id == models.ShiftBooking.id
     ).filter(
         models.ShiftBooking.partner_id == partner_id,
         models.ShiftBooking.payout_status == "COMPLETED"
-    ).scalar()
+    ).scalar() or 0.0
     
+    # 3. Today's Earnings (Since Midnight)
+    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    today_amount = db.query(func.sum(models.Transaction.partner_payout)).join(
+        models.ShiftBooking, models.Transaction.booking_id == models.ShiftBooking.id
+    ).filter(
+        models.ShiftBooking.partner_id == partner_id,
+        models.ShiftBooking.payout_status == "COMPLETED",
+        models.ShiftBooking.check_out_time >= today_start
+    ).scalar() or 0.0
+    
+    # 4. Last Order Earning (Most recent completed payout)
+    last_tx = db.query(models.Transaction).join(
+        models.ShiftBooking, models.Transaction.booking_id == models.ShiftBooking.id
+    ).filter(
+        models.ShiftBooking.partner_id == partner_id,
+        models.ShiftBooking.payout_status == "COMPLETED"
+    ).order_by(models.ShiftBooking.check_out_time.desc()).first()
+    
+    last_order_earning = float(last_tx.partner_payout) if last_tx else 0.0
+
     return {
         "partner_id": partner_id,
+        "wallet_balance": wallet_balance,
+        "today_earnings": float(today_amount),
+        "last_order_earning": last_order_earning,
         "total_shifts_completed": completed_shifts,
-        "total_earnings": float(total_amount) if total_amount else 0.0
+        "total_earnings": float(total_amount)
+    }
+
+@app.get("/earnings/orders")
+def get_partner_orders_ledger(
+    timeframe: str = "day", # Accepts: day, week, month
+    status: str = "completed", # Accepts: completed, cancelled, missed
+    db: Session = Depends(get_db),
+    token_data: dict = Depends(get_current_user_token)
+):
+    if token_data.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+        
+    partner_id = int(token_data.get("sub"))
+    now = datetime.utcnow()
+    
+    # 1. Determine Time Window
+    if timeframe == "day":
+        start_date = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    elif timeframe == "week":
+        start_date = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    elif timeframe == "month":
+        start_date = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    else:
+        start_date = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # 2. Map UI Status to Database Payout Status
+    status_filter = []
+    if status == "completed":
+        status_filter = ["COMPLETED"]
+    elif status == "cancelled":
+        status_filter = ["CANCELLED_BY_PARTNER"]
+    elif status == "missed":
+        status_filter = ["GHOST_CANCELLATION"]
+        
+    # 3. Query Bookings with Merchant Joins
+    bookings_query = db.query(models.ShiftBooking, models.Shift, models.MerchantProfile).join(
+        models.Shift, models.ShiftBooking.shift_id == models.Shift.id
+    ).outerjoin(
+        models.MerchantProfile, models.Shift.merchant_id == models.MerchantProfile.user_id
+    ).filter(
+        models.ShiftBooking.partner_id == partner_id,
+        models.ShiftBooking.created_at >= start_date,
+        models.ShiftBooking.payout_status.in_(status_filter)
+    ).order_by(models.ShiftBooking.created_at.desc())
+    
+    bookings = bookings_query.all()
+    
+    # 4. Format Output & Calculate Totals
+    total_orders = len(bookings)
+    total_earned = 0.0
+    orders_list = []
+    
+    for booking, shift, merchant in bookings:
+        payout = 0.0
+        if status == "completed":
+            tx = db.query(models.Transaction).filter(models.Transaction.booking_id == booking.id).first()
+            payout = float(tx.partner_payout) if tx else 0.0
+            total_earned += payout
+            
+        orders_list.append({
+            "booking_id": booking.id,
+            "shift_id": shift.id,
+            "role_category": shift.role_category,
+            "shift_type": shift.shift_type,
+            "merchant_name": getattr(merchant, "business_name", "Merchant"),
+            "date": booking.created_at.strftime("%d %b %Y, %I:%M %p"),
+            "amount": payout,
+            "status": booking.payout_status
+        })
+        
+    return {
+        "timeframe": timeframe,
+        "status": status,
+        "total_orders": total_orders,
+        "total_earned": total_earned,
+        "orders": orders_list
     }
 
 @app.get("/partner/wallet")
