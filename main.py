@@ -126,7 +126,7 @@ def seed_role_catalog(db: Session):
 with SessionLocal() as db_session:
     seed_role_catalog(db_session)
 
-app = FastAPI(title="Tenali Gig Platform API")
+app = FastAPI(title="Sethu  Platform API Version 2.3")
 
 # --- CORS Configuration ---
 app.add_middleware(
