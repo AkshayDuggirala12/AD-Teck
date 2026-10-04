@@ -2,6 +2,8 @@ import math
 import os
 import shutil
 import random
+import logging
+import requests
 from typing import Dict, List, Optional
 import asyncio
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response, Form
@@ -16,6 +18,8 @@ import auth
 import jwt
 from sqlalchemy import func, or_
 from twilio.rest import Client
+
+logger = logging.getLogger(__name__)
 
 # Configuration / Setting for platform fee (0% for launch)
 PLATFORM_COMMISSION_RATE = 0.01  # Change to 0.01 later for 1%
@@ -1220,6 +1224,23 @@ def get_current_user_info(
         raise HTTPException(status_code=404, detail="User not found")
     return user
 
+@app.patch("/users/push-token")
+def update_push_token(
+    token_data: schemas.PushTokenUpdate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    user_id = int(current_user.get("sub"))
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    user.push_token = token_data.push_token
+    db.commit()
+
+    return {"message": "Push token registered successfully"}
+
 @app.get("/users/{user_id}", response_model=schemas.UserResponse)
 def get_user(user_id: int, db: Session = Depends(get_db)):
     db_user = db.query(models.User).filter(models.User.id == user_id).first()
@@ -1590,10 +1611,10 @@ def get_shift_status(
 
     response_data = {
         "status": shift.status,
-        "created_at": shift.created_at.isoformat() if shift.created_at else None,
-        "server_time": now.isoformat(),
-        "start_time": shift.start_time.isoformat() if shift.start_time else None,
-        "end_time": shift.end_time.isoformat() if shift.end_time else None,
+        "created_at": shift.created_at.isoformat() + "Z" if shift.created_at else None,
+        "server_time": now.isoformat() + "Z",
+        "start_time": shift.start_time.isoformat() + "Z" if shift.start_time else None,
+        "end_time": shift.end_time.isoformat() + "Z" if shift.end_time else None,
         "remaining_seconds": 0,
         "is_shift_completed": False
     }
@@ -1625,7 +1646,7 @@ def get_shift_status(
             response_data["partner_lng"] = float(partner_profile.lng) if partner_profile.lng else None
             response_data["shop_lat"] = float(merchant_profile.lat) if merchant_profile and merchant_profile.lat else 16.2375
             response_data["shop_lng"] = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
-            response_data["check_in_time"] = booking.check_in_time.isoformat() if booking.check_in_time else None
+            response_data["check_in_time"] = booking.check_in_time.isoformat() + "Z" if booking.check_in_time else None
 
             # Calculate server-authoritative remaining seconds once checked in
             if shift.status == "IN_PROGRESS" and shift.end_time:
@@ -1765,6 +1786,17 @@ def accept_shift(shift_id: int, partner_id: int, background_tasks: BackgroundTas
     # 7. Broadcast to all remaining online partners that the gig is gone
     background_tasks.add_task(broadcast_shift_taken, shift.id)
     
+    # 🚀 SPRINT 2.3: Fire a background Push Notification to the Merchant
+    merchant_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+    if merchant_user and merchant_user.push_token:
+        background_tasks.add_task(
+            send_expo_push_notifications,
+            push_tokens=[merchant_user.push_token],
+            title="✅ Gig Accepted!",
+            message="A partner has accepted your shift and is on the way to your store.",
+            data={"shift_id": shift.id, "route": "/my-gigs"}
+        )
+
     return {"message": "Shift successfully accepted", "shift_id": shift.id, "booking_id": booking.id}
 # --- CREATE OR UPDATE PARTNER PROFILE API ---
 @app.post("/partner/profile/", response_model=schemas.PartnerProfileResponse)
@@ -2109,6 +2141,51 @@ async def send_sms_notification(phone: str, message: str):
     except Exception as e:
         print(f"Failed to send SMS to {phone}: {e}")
 
+def send_expo_push_notifications(
+    push_tokens: List[str],
+    title: str,
+    message: str,
+    data: Optional[dict] = None,
+):
+    """Send push notifications through Expo in batches of at most 100."""
+    if not push_tokens:
+        return
+
+    headers = {
+        "Accept": "application/json",
+        "Accept-encoding": "gzip, deflate",
+        "Content-Type": "application/json",
+    }
+
+    messages = [
+        {
+            "to": token,
+            "sound": "default",
+            "title": title,
+            "body": message,
+            "data": data or {},
+        }
+        for token in push_tokens
+        if token.startswith("ExponentPushToken[")
+    ]
+    if not messages:
+        return
+
+    chunk_size = 100
+    for offset in range(0, len(messages), chunk_size):
+        chunk = messages[offset:offset + chunk_size]
+        try:
+            response = requests.post(
+                "https://exp.host/--/api/v2/push/send",
+                headers=headers,
+                json=chunk,
+                timeout=15,
+            )
+            response.raise_for_status()
+            print(f"📡 Expo Push Response: {response.status_code} - {response.text}")
+        except requests.RequestException:
+            logger.exception("Expo push request failed for batch starting at token %s", offset)
+
 async def send_status_update_alert(phone: str, role: str, status: str, notes: str = None):
     """
     Generates the appropriate message based on the user's new status.
@@ -2132,9 +2209,17 @@ def find_nearby_partners(shop_lat: float, shop_lng: float, db: Session = Depends
     partners = db.query(models.PartnerProfile).filter(models.PartnerProfile.is_online == True).all()
     nearby_list = []
     for p in partners:
+        if p.lat is None or p.lng is None:
+            continue
         dist = calculate_distance(shop_lat, shop_lng, float(p.lat), float(p.lng))
         if dist <= 7.0:  # 7 km radius
-            nearby_list.append({"partner_id": p.user_id, "name": p.full_name, "distance": round(dist, 2)})
+            nearby_list.append({
+                "partner_id": p.user_id,
+                "name": p.full_name,
+                "distance": round(dist, 2),
+                "lat": float(p.lat),
+                "lng": float(p.lng),
+            })
     return {"nearby_partners": nearby_list}
 
 @app.post("/upload-document/")
@@ -2227,10 +2312,10 @@ def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends
         "shift_id": booking.shift_id,
         "status": shift.status,
         "start_otp": booking.start_otp,
-        "start_time": shift.start_time.isoformat() if shift.start_time else None,
-        "end_time": shift.end_time.isoformat() if shift.end_time else None,
-        "check_in_time": booking.check_in_time.isoformat() if booking.check_in_time else None,
-        "server_time": now.isoformat(),
+        "start_time": shift.start_time.isoformat() + "Z" if shift.start_time else None,
+        "end_time": shift.end_time.isoformat() + "Z" if shift.end_time else None,
+        "check_in_time": booking.check_in_time.isoformat() + "Z" if booking.check_in_time else None,
+        "server_time": now.isoformat() + "Z",
         "remaining_seconds": remaining_secs,
         "is_shift_completed": is_completed,
         "role_category": shift.role_category,
@@ -2268,9 +2353,9 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
             "role_category": shift.role_category,
             "pay_rate": float(shift.pay_rate),
             "status": shift.status,
-            "start_time": shift.start_time.isoformat() if shift.start_time else None,
-            "end_time": shift.end_time.isoformat() if shift.end_time else None,
-            "server_time": now.isoformat(),
+            "start_time": shift.start_time.isoformat() + "Z" if shift.start_time else None,
+            "end_time": shift.end_time.isoformat() + "Z" if shift.end_time else None,
+            "server_time": now.isoformat() + "Z",
             "remaining_seconds": remaining_secs,
             "is_shift_completed": (shift.status == "IN_PROGRESS" and remaining_secs <= 0),
             "partner": None,
@@ -2287,7 +2372,7 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
 
             if booking:
                 shift_data["booking_id"] = booking.id
-                shift_data["check_in_time"] = booking.check_in_time.isoformat() if booking.check_in_time else None
+                shift_data["check_in_time"] = booking.check_in_time.isoformat() + "Z" if booking.check_in_time else None
             if partner and partner_user:
                 shift_data["partner"] = {
                     "name": partner.full_name,
@@ -2653,7 +2738,7 @@ def get_partner_orders_ledger(
             "role_category": shift.role_category,
             "shift_type": shift.shift_type,
             "merchant_name": getattr(merchant, "business_name", "Merchant"),
-            "date": booking.created_at.strftime("%d %b %Y, %I:%M %p"),
+            "date": (booking.created_at + timedelta(hours=5, minutes=30)).strftime("%d %b %Y, %I:%M %p"),
             "amount": payout,
             "status": booking.payout_status
         })
@@ -3242,6 +3327,46 @@ def get_all_active_shifts_admin(
     ).order_by(models.Shift.id.desc()).all()
     
     return shifts
+
+@app.post("/admin/broadcast-push")
+def admin_broadcast_push(
+    broadcast: schemas.BroadcastPushRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "ADMIN":
+        raise HTTPException(status_code=403, detail="Super Admin access required.")
+
+    query = db.query(models.User).filter(models.User.push_token.isnot(None))
+
+    if broadcast.target_role.upper() != "ALL":
+        query = query.filter(models.User.role == broadcast.target_role.upper())
+
+    if broadcast.target_zone:
+        query = query.filter(models.User.zone == broadcast.target_zone)
+
+    if broadcast.target_city:
+        query = query.filter(models.User.city == broadcast.target_city)
+
+    target_users = query.all()
+    tokens = [user.push_token for user in target_users if user.push_token]
+
+    if not tokens:
+        return {"message": "No users found matching these criteria with registered push tokens."}
+
+    background_tasks.add_task(
+        send_expo_push_notifications,
+        push_tokens=tokens,
+        title=broadcast.title,
+        message=broadcast.message,
+        data=broadcast.data_payload,
+    )
+
+    return {
+        "message": f"Broadcast queued successfully to {len(tokens)} users.",
+        "target_count": len(tokens),
+    }
 
 # --- 🚀 [v1.3-4] ACTIVE TERRITORIES ENDPOINT ---
 @app.get("/admin/active-territories")

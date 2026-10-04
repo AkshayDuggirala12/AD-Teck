@@ -19,6 +19,9 @@ class User(Base):
     # 🔒 MTC-1: ACTIVE SESSION TRACKING
     current_session_token = Column(String, nullable=True)
     
+    # 🚀 SPRINT 2.3: PUSH NOTIFICATION TOKEN
+    push_token = Column(String, nullable=True)
+    
     # 🕒 TIMESTAMP TRACKING
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
