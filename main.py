@@ -1595,6 +1595,47 @@ def apply_shift_boost(
         "new_pay_rate": shift.pay_rate
     }
 
+# ==========================================
+#   🚀 MTC-12: SILENT CANCELLATION ROUTE
+# ==========================================
+@app.post("/shifts/{shift_id}/silent-cancel")
+def silent_cancel_open_shift(
+    shift_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "MERCHANT":
+        raise HTTPException(status_code=403, detail="Only merchants can silently drop shifts.")
+
+    merchant_id = int(current_user.get("sub"))
+
+    # 🔒 ROW LOCK: Prevent race condition if a partner hits "Accept" at the exact same millisecond
+    shift = db.query(models.Shift).filter(
+        models.Shift.id == shift_id,
+        models.Shift.merchant_id == merchant_id
+    ).with_for_update().first()
+
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift not found or unauthorized.")
+
+    # 🛑 Strictly enforce that only OPEN shifts can be silently aborted
+    if shift.status != "OPEN":
+        raise HTTPException(
+            status_code=400,
+            detail="Shift is no longer OPEN. It may have been accepted already. You must use the standard penalty cancellation."
+        )
+
+    # 1. Silently drop the shift state
+    shift.status = "CANCELLED"
+    db.commit()
+
+    # 2. Fire the WebSocket broadcast to instantly wipe the gig pin from all active Partner maps
+    # We reuse the `broadcast_shift_taken` function since it achieves the exact same UI wipe on the frontend.
+    background_tasks.add_task(broadcast_shift_taken, shift.id)
+
+    return {"message": "Shift broadcast aborted successfully.", "status": shift.status}
+
 # --- 🚀 MTC-2 & MTC-11: ENHANCED STATUS POLL & ACTIVE LIFECYCLE CLOCK ---
 @app.get("/shifts/{shift_id}/status")
 def get_shift_status(
