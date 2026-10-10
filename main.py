@@ -3484,16 +3484,15 @@ def get_active_ad(
 ):
     now = datetime.utcnow()
     
-    # Query for an active ad matching the requested role and current time window
+    # 🚀 MPTC-1 FIX: Query for the specific role OR "ALL"
     campaign = db.query(models.Campaign).filter(
-        models.Campaign.target_dashboard == role.upper(),
+        models.Campaign.target_dashboard.in_([role.upper(), "ALL"]),
         models.Campaign.is_active == True,
         models.Campaign.start_date <= now,
         models.Campaign.end_date >= now
-    ).order_by(models.Campaign.id.desc()).first() # Gets the most recently added valid campaign
+    ).order_by(models.Campaign.id.desc()).first()
 
     if not campaign:
-        # Graceful degradation: Frontend will hide the ad banner if has_ad is false
         return {"has_ad": False, "ad": None}
 
     return {
@@ -3502,6 +3501,7 @@ def get_active_ad(
             "id": campaign.id,
             "sponsor_name": campaign.sponsor_name,
             "banner_image_url": campaign.banner_image_url,
+            "ad_type": campaign.ad_type, # 🚀 Passes media type to frontend
             "redirect_url": campaign.redirect_url
         }
     }

@@ -268,7 +268,8 @@ class Campaign(Base):
     id = Column(Integer, primary_key=True, index=True)
     sponsor_name = Column(String, index=True)
     banner_image_url = Column(String)
-    target_dashboard = Column(String, index=True) # ZONAL, MANAGER, MERCHANT, or PARTNER
+    ad_type = Column(String, default="IMAGE")  # 🚀 MPTC-1: Media Type (IMAGE, GIF, VIDEO)
+    target_dashboard = Column(String, index=True) # ZONAL, MANAGER, MERCHANT, PARTNER, or ALL
     redirect_url = Column(String, nullable=True)
     start_date = Column(DateTime)
     end_date = Column(DateTime)

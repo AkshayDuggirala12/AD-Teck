@@ -347,6 +347,7 @@ class AdminDashboardResponse(BaseModel):
 class CampaignBase(BaseModel):
     sponsor_name: str
     banner_image_url: str
+    ad_type: Optional[str] = "IMAGE" # 🚀 MPTC-1
     target_dashboard: str
     redirect_url: Optional[str] = None
     start_date: datetime
