@@ -172,10 +172,10 @@ class ConnectionManager:
             del self.active_connections[partner_id]
             print(f"Partner {partner_id} disconnected!")
 
-    async def send_personal_message(self, message: dict, partner_id: int):
-        # Partner online lo unte notification vellipothundi
-        if partner_id in self.active_connections:
-            websocket = self.active_connections[partner_id]
+    async def send_personal_message(self, message: dict, user_id: int):
+        # User online lo unte notification vellipothundi
+        if user_id in self.active_connections:
+            websocket = self.active_connections[user_id]
             await websocket.send_json(message)
 
 manager = ConnectionManager()
@@ -1689,10 +1689,16 @@ def get_shift_status(
             response_data["shop_lng"] = float(merchant_profile.lng) if merchant_profile and merchant_profile.lng else 80.6475
             response_data["check_in_time"] = booking.check_in_time.isoformat() + "Z" if booking.check_in_time else None
 
-            # Calculate server-authoritative remaining seconds once checked in
-            if shift.status == "IN_PROGRESS" and shift.end_time:
+            # Calculate server-authoritative remaining seconds relative to actual check-in
+            if shift.status == "IN_PROGRESS" and shift.start_time and shift.end_time and booking.check_in_time:
+                clean_start = shift.start_time.replace(tzinfo=None)
                 clean_end = shift.end_time.replace(tzinfo=None)
-                remaining = int((clean_end - now).total_seconds())
+                shift_duration = clean_end - clean_start
+                
+                clean_check_in = booking.check_in_time.replace(tzinfo=None)
+                dynamic_end_time = clean_check_in + shift_duration
+                
+                remaining = int((dynamic_end_time - now).total_seconds())
                 response_data["remaining_seconds"] = max(0, remaining)
                 response_data["is_shift_completed"] = remaining <= 0
 
@@ -2342,9 +2348,15 @@ def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends
     remaining_secs = 0
     is_completed = False
 
-    if shift.status == "IN_PROGRESS" and shift.end_time:
+    if shift.status == "IN_PROGRESS" and shift.start_time and shift.end_time and booking.check_in_time:
+        clean_start = shift.start_time.replace(tzinfo=None)
         clean_end = shift.end_time.replace(tzinfo=None)
-        remaining = int((clean_end - now).total_seconds())
+        shift_duration = clean_end - clean_start
+        
+        clean_check_in = booking.check_in_time.replace(tzinfo=None)
+        dynamic_end_time = clean_check_in + shift_duration
+        
+        remaining = int((dynamic_end_time - now).total_seconds())
         remaining_secs = max(0, remaining)
         is_completed = remaining <= 0
 
@@ -2386,9 +2398,6 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
     result = []
 
     for shift in shifts:
-        clean_end = shift.end_time.replace(tzinfo=None) if shift.end_time else None
-        remaining_secs = max(0, int((clean_end - now).total_seconds())) if (shift.status == "IN_PROGRESS" and clean_end) else 0
-
         shift_data = {
             "id": shift.id,
             "role_category": shift.role_category,
@@ -2397,8 +2406,8 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
             "start_time": shift.start_time.isoformat() + "Z" if shift.start_time else None,
             "end_time": shift.end_time.isoformat() + "Z" if shift.end_time else None,
             "server_time": now.isoformat() + "Z",
-            "remaining_seconds": remaining_secs,
-            "is_shift_completed": (shift.status == "IN_PROGRESS" and remaining_secs <= 0),
+            "remaining_seconds": 0,
+            "is_shift_completed": False,
             "partner": None,
             "booking_id": None,
             "check_in_time": None
@@ -2414,6 +2423,20 @@ def get_merchant_gigs(db: Session = Depends(get_db), token_data: dict = Depends(
             if booking:
                 shift_data["booking_id"] = booking.id
                 shift_data["check_in_time"] = booking.check_in_time.isoformat() + "Z" if booking.check_in_time else None
+                
+                # 🚀 MTC-8: Dynamic Timer Calculation
+                if shift.status == "IN_PROGRESS" and shift.start_time and shift.end_time and booking.check_in_time:
+                    clean_start = shift.start_time.replace(tzinfo=None)
+                    clean_end = shift.end_time.replace(tzinfo=None)
+                    shift_duration = clean_end - clean_start
+                    
+                    clean_check_in = booking.check_in_time.replace(tzinfo=None)
+                    dynamic_end_time = clean_check_in + shift_duration
+                    
+                    remaining = int((dynamic_end_time - now).total_seconds())
+                    shift_data["remaining_seconds"] = max(0, remaining)
+                    shift_data["is_shift_completed"] = remaining <= 0
+
             if partner and partner_user:
                 shift_data["partner"] = {
                     "name": partner.full_name,
@@ -4460,9 +4483,9 @@ def cancel_booking(
         raise HTTPException(status_code=403, detail="Unauthorized.")
 
 
-# --- 🚀 [v2.2.3] 300-SECOND INSTANT MATCH TIMEOUT SWEEP ---
+# --- 🚀 [v2.2.3 & MTC-9] 300-SECOND INSTANT MATCH TIMEOUT SWEEP ---
 @app.post("/admin/cron/instant-timeout")
-def execute_instant_match_timeout(db: Session = Depends(get_db)):
+def execute_instant_match_timeout(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     now = datetime.utcnow()
     # Find shifts exactly 5 minutes (300 seconds) old
     timeout_threshold = now - timedelta(seconds=300)
@@ -4470,18 +4493,26 @@ def execute_instant_match_timeout(db: Session = Depends(get_db)):
     # Target: INSTANT shifts still OPEN past the 5-minute mark
     unmatched_shifts = db.query(models.Shift).filter(
         models.Shift.shift_type == "INSTANT",
-        models.Shift.status == "OPEN", # OPEN is your equivalent of PENDING
+        models.Shift.status == "OPEN", 
         models.Shift.created_at <= timeout_threshold
     ).all()
 
     timeout_count = 0
     for shift in unmatched_shifts:
-        # 🛑 MTC-2: Explicitly flag as EXPIRED so the React Native frontend can trigger the modal
+        # 🛑 Explicitly flag as EXPIRED
         shift.status = "EXPIRED"
         timeout_count += 1
 
+        # 🚀 MTC-9: Send WebSocket payload to the Merchant to trigger the Boost/Republish UI
+        message = {
+            "type": "GIG_TIMEOUT",
+            "shift_id": shift.id,
+            "message": "No partners accepted your gig. Tap to boost the pay and try again."
+        }
+        background_tasks.add_task(manager.send_personal_message, message, shift.merchant_id)
+
     db.commit()
-    return {"message": f"Timeout sweep complete. {timeout_count} instant shifts marked as EXPIRED."}
+    return {"message": f"Timeout sweep complete. {timeout_count} instant shifts marked as EXPIRED and merchants notified."}
 
 # --- 🚀 [v2.2.4] SCHEDULED SHIFT EXPIRATION SWEEP ---
 @app.post("/admin/cron/expired-shifts-sweep")
