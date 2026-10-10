@@ -4589,9 +4589,9 @@ def execute_ghost_partner_sweep(db: Session = Depends(get_db)):
     db.commit()
     return {"message": f"Sweep complete. {ghost_count} ghost partners penalized and shifts reopened."}
 
-# --- 🚀 [v2.2.5] 30-MINUTE AUTO-CHECKOUT ESCROW SWEEP ---
+# --- 🚀 [v2.2.5 & MTC-10] 30-MINUTE AUTO-CHECKOUT ESCROW SWEEP ---
 @app.post("/admin/cron/auto-checkout")
-def execute_auto_checkout_sweep(db: Session = Depends(get_db)):
+def execute_auto_checkout_sweep(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     now = datetime.utcnow()
 
     # Target: Shifts that ended over 30 minutes ago but are still IN_PROGRESS
@@ -4666,6 +4666,28 @@ def execute_auto_checkout_sweep(db: Session = Depends(get_db)):
             utr_no=f"AUTO_UPI_{int(now.timestamp())}"
         )
         db.add(db_transaction)
+        
+        # 🚀 MTC-10: Dispatch Targeted Push Alerts
+        merchant_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+        partner_user = db.query(models.User).filter(models.User.id == booking.partner_id).first()
+
+        if merchant_user and merchant_user.push_token:
+            background_tasks.add_task(
+                send_expo_push_notifications,
+                push_tokens=[merchant_user.push_token],
+                title="🏁 Shift Auto-Completed",
+                message=f"Your {shift.role_category} shift ended 30 mins ago. Payment was successfully routed.",
+                data={"shift_id": shift.id, "route": "/wallet"}
+            )
+            
+        if partner_user and partner_user.push_token:
+            background_tasks.add_task(
+                send_expo_push_notifications,
+                push_tokens=[partner_user.push_token],
+                title="💰 Payout Received!",
+                message=f"₹{partner_amt} has been credited to your wallet for the {shift.role_category} shift.",
+                data={"shift_id": shift.id, "route": "/earnings"}
+            )
 
         checkout_count += 1
 
