@@ -416,3 +416,7 @@ class BroadcastPushRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=100)
     message: str = Field(..., min_length=1, max_length=500)
     data_payload: Optional[dict] = Field(default_factory=dict, description="Hidden JSON data to trigger specific app screens on tap")
+
+# --- 🚀 MTC-11: DISPUTE SCHEMA ---
+class DisputeRequest(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500, description="The reason for the dispute")

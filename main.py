@@ -4182,6 +4182,119 @@ def activate_zonal_manager(
 #        CLOUD TELEPHONY (TWILIO PROXY CALLING)
 # ==========================================
 
+# ==========================================
+#   🚀 MTC-11: ESCROW 3-WAY DISPUTE PROTOCOL
+# ==========================================
+@app.post("/bookings/{booking_id}/dispute")
+def escalate_payout_dispute(
+    booking_id: int, 
+    request: schemas.DisputeRequest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_token)
+):
+    if current_user.get("role") != "PARTNER":
+        raise HTTPException(status_code=403, detail="Only partners can initiate a payout dispute.")
+
+    partner_id = int(current_user.get("sub"))
+    
+    # Verify the booking exists and belongs to this partner
+    booking = db.query(models.ShiftBooking).filter(
+        models.ShiftBooking.id == booking_id,
+        models.ShiftBooking.partner_id == partner_id
+    ).first()
+    
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found.")
+
+    if booking.payout_status != "COMPLETED":
+        raise HTTPException(status_code=400, detail="You can only dispute a completed gig.")
+
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    merchant_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+    partner_user = db.query(models.User).filter(models.User.id == partner_id).first()
+    
+    # Find the local City Manager to mediate the call
+    local_manager = db.query(models.User).filter(
+        models.User.role == "MANAGER", 
+        models.User.city == merchant_user.city
+    ).first()
+
+    if not local_manager:
+        raise HTTPException(status_code=400, detail="No active City Manager in this zone to mediate the dispute.")
+
+    # 1. Update the database state
+    booking.payout_status = "DISPUTED"
+    db.commit()
+
+    # 2. Trigger the 3-Way Conference via Twilio
+    try:
+        client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        
+        # Twilio dials the City Manager first
+        call = client.calls.create(
+            to=f"+91{local_manager.phone}", 
+            from_=TWILIO_PHONE_NUMBER,
+            url=f"{NGROK_BASE_URL}/twilio/bridge/dispute/{booking_id}"
+        )
+        return {
+            "message": "Dispute logged. A 3-way mediation call is being initiated by the City Manager.",
+            "status": "DISPUTED"
+        }
+    except Exception as e:
+        print(f"Twilio Dispute Error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to initiate mediation call.")
+
+# NOTE: This route must be registered BEFORE "/twilio/bridge/dispute/{booking_id}" below,
+# otherwise "join" gets captured as a booking_id and Twilio receives a 422 error.
+@app.post("/twilio/bridge/dispute/join")
+@app.get("/twilio/bridge/dispute/join")
+def twilio_dispute_join(conf: str):
+    twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <Response>
+        <Say>Tenali Gig Dispute Mediation. Please wait for the City Manager.</Say>
+        <Dial>
+            <Conference>{conf}</Conference>
+        </Dial>
+    </Response>
+    """
+    return Response(content=twiml, media_type="application/xml")
+
+# --- 🚀 MTC-11: THE TWIML DISPUTE CONFERENCE BRIDGE ---
+@app.post("/twilio/bridge/dispute/{booking_id}")
+@app.get("/twilio/bridge/dispute/{booking_id}")
+def twilio_dispute_bridge(booking_id: int, db: Session = Depends(get_db)):
+    booking = db.query(models.ShiftBooking).filter(models.ShiftBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+        
+    shift = db.query(models.Shift).filter(models.Shift.id == booking.shift_id).first()
+    merchant_user = db.query(models.User).filter(models.User.id == shift.merchant_id).first()
+    partner_user = db.query(models.User).filter(models.User.id == booking.partner_id).first()
+
+    merchant_phone = f"+91{merchant_user.phone}"
+    partner_phone = f"+91{partner_user.phone}"
+    conference_name = f"Dispute_Room_{booking_id}"
+
+    # As soon as the City Manager answers, Twilio reads this message, drops them into 
+    # the conference room, and simultaneously dials the Merchant and the Partner to pull them in.
+    twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <Response>
+        <Say>Tenali Gig Mediation. You are now being bridged into a 3-way call regarding a payout dispute.</Say>
+        <Dial>
+            <Conference>{conference_name}</Conference>
+        </Dial>
+        <!-- Outbound dial to Merchant -->
+        <Dial callerId="{TWILIO_PHONE_NUMBER}">
+            <Number url="{NGROK_BASE_URL}/twilio/bridge/dispute/join?conf={conference_name}">{merchant_phone}</Number>
+        </Dial>
+        <!-- Outbound dial to Partner -->
+        <Dial callerId="{TWILIO_PHONE_NUMBER}">
+            <Number url="{NGROK_BASE_URL}/twilio/bridge/dispute/join?conf={conference_name}">{partner_phone}</Number>
+        </Dial>
+    </Response>
+    """
+    return Response(content=twiml, media_type="application/xml")
+
 # --- 🚀 CLOUD TELEPHONY: TRIGGER PROXY CALL ---
 @app.post("/bookings/{booking_id}/trigger-call")
 def trigger_proxy_call(
