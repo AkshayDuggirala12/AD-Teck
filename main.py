@@ -3,11 +3,13 @@ import os
 import shutil
 import random
 import logging
+import mimetypes
 import requests
 from typing import Dict, List, Optional
 import asyncio
-from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response, Form
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks, File, UploadFile, Response, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 import models, schemas
@@ -152,6 +154,92 @@ app.add_middleware(
 
 # Uploads save cheyadaniki oka folder create chestunnam
 os.makedirs("static/uploads", exist_ok=True)
+
+# ==========================================
+# 🚀 B2.5-2: SECURE VIDEO STREAMING ENDPOINT
+# ==========================================
+@app.get("/static/uploads/{file_name}")
+def stream_video(file_name: str, request: Request):
+    uploads_dir = os.path.realpath(os.path.join("static", "uploads"))
+    file_path = os.path.realpath(os.path.join(uploads_dir, file_name))
+    try:
+        is_within_uploads = (
+            os.path.normcase(os.path.commonpath((uploads_dir, file_path)))
+            == os.path.normcase(uploads_dir)
+        )
+    except ValueError:
+        is_within_uploads = False
+
+    if not is_within_uploads or not os.path.isfile(file_path):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    file_size = os.path.getsize(file_path)
+    content_type, _ = mimetypes.guess_type(file_path)
+    content_type = content_type or "application/octet-stream"
+
+    range_header = request.headers.get("range")
+    if not range_header:
+        return FileResponse(
+            file_path,
+            media_type=content_type,
+            headers={"Accept-Ranges": "bytes"},
+        )
+
+    try:
+        unit, separator, range_spec = range_header.partition("=")
+        if not separator or unit.strip().lower() != "bytes" or "," in range_spec:
+            raise ValueError("Invalid byte range")
+
+        range_start, separator, range_end = range_spec.strip().partition("-")
+        if not separator:
+            raise ValueError("Invalid byte range")
+
+        if not range_start:
+            suffix_length = int(range_end)
+            if suffix_length <= 0:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{file_size}"},
+                )
+            start = max(file_size - suffix_length, 0)
+            end = file_size - 1
+        else:
+            start = int(range_start)
+            end = int(range_end) if range_end else file_size - 1
+    except ValueError:
+        return Response(status_code=400, content="Invalid Range Header")
+
+    if start >= file_size or end < start:
+        return Response(
+            status_code=416,
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+    end = min(end, file_size - 1)
+    chunk_size = end - start + 1
+
+    def file_iterator(path, chunk_start, size):
+        with open(path, "rb") as file:
+            file.seek(chunk_start)
+            bytes_read = 0
+            while bytes_read < size:
+                read_len = min(1024 * 1024, size - bytes_read)
+                chunk = file.read(read_len)
+                if not chunk:
+                    break
+                bytes_read += len(chunk)
+                yield chunk
+
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(chunk_size),
+        "Content-Type": content_type,
+    }
+    return StreamingResponse(
+        file_iterator(file_path, start, chunk_size),
+        status_code=206,
+        headers=headers,
+    )
 
 # --- Mount static directory so uploaded images (selfies, IDs, etc.) are servable ---
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -2198,6 +2286,18 @@ def send_expo_push_notifications(
     if not push_tokens:
         return
 
+    # 🚀 B2.5-1 FIX: The Binder Crash Shield
+    # Scans the dictionary and strips out any massive Base64 strings
+    # so we never exceed Android's 1MB Binder transaction limit.
+    safe_data = {}
+    if data:
+        for k, v in data.items():
+            if isinstance(v, str) and len(v) > 1024:
+                # If a string is massive (e.g., a raw image), truncate it instantly
+                safe_data[k] = v[:100] + "...[REDACTED_LARGE_PAYLOAD]"
+            else:
+                safe_data[k] = v
+
     headers = {
         "Accept": "application/json",
         "Accept-encoding": "gzip, deflate",
@@ -2210,11 +2310,12 @@ def send_expo_push_notifications(
             "sound": "default",
             "title": title,
             "body": message,
-            "data": data or {},
+            "data": safe_data, # 🚀 Passes the sanitized, crash-proof data
         }
         for token in push_tokens
         if token.startswith("ExponentPushToken[")
     ]
+
     if not messages:
         return
 
