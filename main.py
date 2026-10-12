@@ -1793,7 +1793,7 @@ def get_shift_status(
     return response_data
 
 # Get all shifts (LOCKED TO PARTNER'S CITY)
-@app.get("/shifts/")
+@app.get("/shifts/", response_model=List[schemas.ShiftResponse])
 def get_all_shifts(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_token)
@@ -2404,7 +2404,7 @@ async def upload_document(
     }
 
 # --- UPGRADED: SELF-HEALING ACTIVE BOOKING ROUTE ---
-@app.get("/partner/active-booking")
+@app.get("/partner/active-booking", response_model=schemas.ActiveBookingResponse)
 def get_active_booking(db: Session = Depends(get_db), token_data: dict = Depends(get_current_user_token)):
     if token_data.get("role") != "PARTNER":
         raise HTTPException(status_code=403, detail="Not authorized.")

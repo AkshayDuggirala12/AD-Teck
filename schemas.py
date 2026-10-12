@@ -1,7 +1,8 @@
+import math
 from typing import Optional, List
 from pydantic import BaseModel, Field, EmailStr, model_validator
 from datetime import datetime, timedelta
-from typing import Optional
+
 # Flutter app nunchi backend ki pampiche data
 class UserCreate(BaseModel):
     phone: str
@@ -67,8 +68,48 @@ class ShiftResponse(BaseModel):
     zone: Optional[str] = None
     is_remote_booking: bool # 🚀 v2.2.6 Read-only flag
 
+    # 🚀 B2.6-1: Strict Coordinate Sanitization Shield
+    merchant_lat: Optional[float] = None
+    merchant_lng: Optional[float] = None
+
+    @model_validator(mode='after')
+    def check_pure_coordinates(self):
+        if self.merchant_lat is not None and (math.isnan(self.merchant_lat) or math.isinf(self.merchant_lat)):
+            self.merchant_lat = 16.2375
+        if self.merchant_lng is not None and (math.isnan(self.merchant_lng) or math.isinf(self.merchant_lng)):
+            self.merchant_lng = 80.6475
+        return self
+
     class Config:
         from_attributes = True
+
+# 🚀 B2.6-1: Active Booking Shield
+class ActiveBookingResponse(BaseModel):
+    id: int
+    shift_id: int
+    status: str
+    start_otp: Optional[str] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    check_in_time: Optional[str] = None
+    server_time: str
+    remaining_seconds: int
+    is_shift_completed: bool
+    role_category: str
+    pay_rate: float
+    merchant_name: str
+    merchant_phone: str
+    merchant_address: str
+    merchant_lat: float
+    merchant_lng: float
+
+    @model_validator(mode='after')
+    def check_pure_coordinates(self):
+        if math.isnan(self.merchant_lat) or math.isinf(self.merchant_lat):
+            self.merchant_lat = 16.2375
+        if math.isnan(self.merchant_lng) or math.isinf(self.merchant_lng):
+            self.merchant_lng = 80.6475
+        return self
 
 # --- 🚀 [v2.2.3] SHIFT BOOST SCHEMA ---
 class ShiftBoostRequest(BaseModel):
@@ -104,31 +145,24 @@ class Token(BaseModel):
 
 # --- PARTNER PROFILE SCHEMAS ---
 class PartnerProfileBase(BaseModel):
-    # Enforce minimum lengths so empty strings ("") are instantly rejected
     full_name: str = Field(..., min_length=3, description="Full name cannot be empty")
     email: EmailStr = Field(...)
     mobile: str = Field(..., min_length=10, max_length=15)
     city: str = Field(..., min_length=2, description="City must be selected")
 
-    # Enforce exactly 12 digits for the ID
     aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
-
-    # Images cannot be empty strings
     aadhaar_front_image: str = Field(..., min_length=5)
     aadhaar_back_image: str = Field(..., min_length=5)
 
     is_student: bool
     has_driving_license: bool = False
 
-    # Optional fields (Only validated if provided)
     college_name: Optional[str] = None
     college_id_image: Optional[str] = None
 
-    # NEW: Optional Financial Details
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
 
-    # new : array to hold specific skill
     skills: Optional[List[str]] = []
 
 class PartnerProfileCreate(PartnerProfileBase):
@@ -165,33 +199,37 @@ class ZoneTransferResponse(BaseModel):
 
 # --- MERCHANT PROFILE SCHEMAS ---
 class MerchantProfileBase(BaseModel):
-    # Owner Info
     owner_name: str = Field(..., min_length=3)
     email: Optional[EmailStr] = None
     mobile: str = Field(..., min_length=10, max_length=15)
     city: str = Field(..., min_length=2)
     
-    # 🔥 TASK 2: Require live GPS coordinates from the phone
     lat: float = Field(..., description="Live GPS Latitude")
     lng: float = Field(..., description="Live GPS Longitude")
     
-    # Business Info
     business_name: str = Field(..., min_length=2)
     business_type: str = Field(...)
     address: str = Field(..., min_length=5)
     shop_license_image: Optional[str] = None
     
-    # KYC Info
     aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
     aadhaar_front_image: str = Field(..., min_length=5)
     aadhaar_back_image: str = Field(..., min_length=5)
 
-    # Optional Financial and Activation Info
     bank_account_no: Optional[str] = None
     ifsc_code: Optional[str] = None
     upi_id: Optional[str] = None
     selfie_image: Optional[str] = None
     is_active: Optional[bool] = False
+
+    # 🚀 B2.6-1: Database Injection Shield
+    @model_validator(mode='after')
+    def check_pure_coordinates(self):
+        if math.isnan(self.lat) or math.isinf(self.lat):
+            self.lat = 16.2375
+        if math.isnan(self.lng) or math.isinf(self.lng):
+            self.lng = 80.6475
+        return self
 
 class MerchantProfileCreate(MerchantProfileBase):
     pass
@@ -232,11 +270,9 @@ class ManagerProfileBase(BaseModel):
     assigned_city: str
     current_address: str
 
-    # --- 🚀 [v1.3-1] NEW HR FIELDS ---
     gender: Optional[str] = None
     education_qualification: Optional[str] = None
     education_certificate_image: Optional[str] = None
-    # ----------------------------------
 
     aadhaar_no: str
     aadhaar_front_image: str
@@ -263,14 +299,11 @@ class ZonalManagerProfileBase(BaseModel):
     full_name: str = Field(..., min_length=3)
     email: EmailStr = Field(...)
     
-    # 🔥 TASK 1: Changed from assigned_state to assigned_zone
     assigned_zone: str = Field(..., min_length=2)
     
-    # --- 🚀 [v1.3-1] NEW HR FIELDS ---
     gender: Optional[str] = None
     education_qualification: Optional[str] = None
     education_certificate_image: Optional[str] = None
-    # ----------------------------------
 
     aadhaar_no: str = Field(..., min_length=12, max_length=12, pattern=r'^\d{12}$')
     aadhaar_front_image: str = Field(..., min_length=5)
@@ -293,12 +326,11 @@ class ZonalManagerProfileResponse(ZonalManagerProfileBase):
         from_attributes = True
 
 # --- VERIFICATION REQUEST SCHEMA ---
-# --- VERIFICATION REQUEST SCHEMA ---
 class VerifyRequest(BaseModel):
     status: str  # "APPROVED", "HOLD", "REJECTED", or "REQUIRES_CORRECTION"
     hold_until: Optional[datetime] = None 
-    correction_notes: Optional[str] = None # 🚀 NEW: Captures the fix instructions
-    documents_verified: bool = False # 🚀 NEW: The integrity lock
+    correction_notes: Optional[str] = None 
+    documents_verified: bool = False 
 
 class ProfileActivation(BaseModel):
     selfie_image: str
@@ -311,7 +343,6 @@ class InviteZonalManagerRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="Manager's mobile number")
     assigned_zone: str = Field(..., min_length=2, description="The macro-region they control")
 
-    # --- ZONAL MANAGER INVITE SCHEMAS ---
 class InviteCityManagerRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="City Manager's mobile number")
     assigned_city: str = Field(..., min_length=2, description="The specific city they will control")
@@ -324,6 +355,7 @@ class PartnerRegisterRequest(BaseModel):
 class InviteMerchantRequest(BaseModel):
     phone: str = Field(..., min_length=10, max_length=15, description="Merchant's mobile number")
     business_type: str = Field(..., description="Selected from dropdown or 'Other' input")
+
 # --- ADMIN MASTER DASHBOARD SCHEMAS ---
 class AdminTransactionResponse(BaseModel):
     id: int
@@ -343,11 +375,10 @@ class AdminDashboardResponse(BaseModel):
     active_gigs_count: int
     recent_transactions: List[AdminTransactionResponse]
 
-    # Add this to schemas.py
 class CampaignBase(BaseModel):
     sponsor_name: str
     banner_image_url: str
-    ad_type: Optional[str] = "IMAGE" # 🚀 MPTC-1
+    ad_type: Optional[str] = "IMAGE" 
     target_dashboard: str
     redirect_url: Optional[str] = None
     start_date: datetime
@@ -362,8 +393,6 @@ class CampaignResponse(CampaignBase):
 
     class Config:
         from_attributes = True
-
-
 
 class IncidentActionRequest(BaseModel):
     action: str  # "RESOLVED" or "REJECTED"
@@ -402,10 +431,6 @@ class ChatMessageResponse(BaseModel):
     class Config:
         from_attributes = True
 
-# ==========================================
-#   🚀 SPRINT 2.3: PUSH NOTIFICATION SCHEMAS
-# ==========================================
-
 class PushTokenUpdate(BaseModel):
     push_token: str = Field(..., description="The Expo Push Token generated by the user's device")
 
@@ -417,6 +442,5 @@ class BroadcastPushRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=500)
     data_payload: Optional[dict] = Field(default_factory=dict, description="Hidden JSON data to trigger specific app screens on tap")
 
-# --- 🚀 MTC-11: DISPUTE SCHEMA ---
 class DisputeRequest(BaseModel):
     reason: str = Field(..., min_length=5, max_length=500, description="The reason for the dispute")
