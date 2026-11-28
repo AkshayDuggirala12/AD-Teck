@@ -1,0 +1,17 @@
+# Python Virtual Environment
+.venv/
+
+# Local environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python Cache Files
+__pycache__/
+*.pyc
+
+# User Uploaded Documents & Images
+static/uploads/
+
+# Database files (if you ever use SQLite locally instead of Postgres)
+*.db
