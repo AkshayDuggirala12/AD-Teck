@@ -1,29 +1,23 @@
-import os
+"""Compatibility exports for code not yet migrated to app.core.security."""
 
-import jwt
-from datetime import datetime, timedelta
-from passlib.context import CryptContext
+from app.core.security import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    ALGORITHM,
+    SECRET_KEY,
+    create_access_token,
+    decode_access_token,
+    get_password_hash,
+    pwd_context,
+    verify_password,
+)
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY")
-if not SECRET_KEY or len(SECRET_KEY) < 32 or SECRET_KEY.startswith("REPLACE_WITH_"):
-    raise RuntimeError("Set JWT_SECRET_KEY to a secret value of at least 32 characters")
-
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7 # 7 days token validity
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-def get_password_hash(password):
-    return pwd_context.hash(password)
-
-def verify_password(plain_password, hashed_password):
-    return pwd_context.verify(plain_password, hashed_password)
-
-def create_access_token(data: dict):
-    to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
-    
-    # Token create chesthunnam
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+__all__ = [
+    "ACCESS_TOKEN_EXPIRE_MINUTES",
+    "ALGORITHM",
+    "SECRET_KEY",
+    "create_access_token",
+    "decode_access_token",
+    "get_password_hash",
+    "pwd_context",
+    "verify_password",
+]
