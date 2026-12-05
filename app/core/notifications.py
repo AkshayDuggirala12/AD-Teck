@@ -1,9 +1,64 @@
 import logging
+import os
+import re
 from typing import List, Optional
 
+import httpx
 import requests
 
 logger = logging.getLogger(__name__)
+
+
+class WhatsAppConfigurationError(RuntimeError):
+    pass
+
+
+class WhatsAppDeliveryError(RuntimeError):
+    pass
+
+
+async def send_whatsapp_otp(
+    phone_number: str,
+    otp_code: str,
+    account_type: str,
+) -> None:
+    """Send an OTP through Twilio's WhatsApp Messages REST API."""
+    account_sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    from_whatsapp = os.getenv("TWILIO_PHONE_NUMBER", "").strip()
+    if not account_sid or not auth_token or not from_whatsapp:
+        raise WhatsAppConfigurationError("Twilio WhatsApp credentials are missing.")
+    if not re.fullmatch(r"whatsapp:\+\d{10,15}", from_whatsapp):
+        raise WhatsAppConfigurationError(
+            "TWILIO_PHONE_NUMBER must be a WhatsApp E.164 sender."
+        )
+
+    clean_phone = re.sub(r"[\s()-]", "", phone_number.strip())
+    if re.fullmatch(r"\d{10}", clean_phone):
+        clean_phone = f"+91{clean_phone}"
+    elif not re.fullmatch(r"\+\d{10,15}", clean_phone):
+        raise ValueError("Phone number must be a 10-digit Indian number or E.164.")
+
+    url = (
+        f"https://api.twilio.com/2010-04-01/Accounts/"
+        f"{account_sid}/Messages.json"
+    )
+    data = {
+        "From": from_whatsapp,
+        "To": f"whatsapp:{clean_phone}",
+        "Body": f"Your Tenali Gig {account_type} login OTP is: {otp_code}",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                url,
+                data=data,
+                auth=(account_sid, auth_token),
+            )
+            response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise WhatsAppDeliveryError("Twilio WhatsApp request failed.") from exc
 
 
 def send_expo_push_notifications(

@@ -25,11 +25,18 @@ JWT_SECRET_KEY=USE_A_NEW_RANDOM_SECRET_OF_AT_LEAST_32_CHARACTERS
 ALLOWED_ORIGINS=http://localhost:3000
 DEV_TEST_MODE=false
 ENABLE_DB_RESET_ENDPOINT=false
+TWILIO_ACCOUNT_SID=
+TWILIO_AUTH_TOKEN=
+TWILIO_PHONE_NUMBER=whatsapp:+14155238886
 ```
 
 URL-encode special characters in the database password. `psycopg[binary]`
 supports SQLAlchemy URLs using `postgresql+psycopg://`; `psycopg2-binary`
 supports the standard `postgresql://` URL shown above.
+
+Set the Twilio values on EC2 (never commit them). For the WhatsApp sandbox,
+use the sender shown on Twilio's sandbox page, including the `whatsapp:` prefix.
+Rotate any Twilio auth token that has been shared or exposed.
 
 `ALLOWED_ORIGINS` must contain the **web page's origin**, not the API URL. For
 local Next.js development, `http://localhost:3000` is the origin. If the web

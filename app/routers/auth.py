@@ -1,4 +1,4 @@
-import random
+import secrets
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,12 +8,34 @@ from sqlalchemy.orm import Session
 import models
 import schemas
 from app.core.database import get_db
+from app.core.notifications import (
+    WhatsAppConfigurationError,
+    WhatsAppDeliveryError,
+    send_whatsapp_otp,
+)
 from app.core.security import create_access_token
 
 router = APIRouter(tags=["auth"])
 
 # Replace this process-local store with a shared, expiring store such as Redis.
 mock_otp_store: dict[str, str] = {}
+
+
+async def _send_login_otp(phone: str, otp_code: str, account_type: str) -> None:
+    try:
+        await send_whatsapp_otp(phone, otp_code, account_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except WhatsAppConfigurationError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="WhatsApp OTP delivery is not configured.",
+        ) from exc
+    except WhatsAppDeliveryError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Failed to send OTP via WhatsApp. Please try again.",
+        ) from exc
 
 
 @router.post("/login", response_model=schemas.Token)
@@ -83,7 +105,7 @@ def login(
 
 
 @router.post("/partner/send-otp")
-def send_partner_otp(
+async def send_partner_otp(
     request: schemas.OTPRequest,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
@@ -98,12 +120,9 @@ def send_partner_otp(
             detail="Partner account not found. Please register first.",
         )
 
-    otp_code = str(random.randint(1000, 9999))
+    otp_code = str(secrets.randbelow(9000) + 1000)
+    await _send_login_otp(request.phone, otp_code, "Partner")
     mock_otp_store[request.phone] = otp_code
-    print(
-        f"📲 WHATSAPP MESSAGE SENT TO {request.phone}: "
-        f"'Your Tenali Gig Partner OTP is {otp_code}'"
-    )
     return {"message": "OTP sent successfully via WhatsApp"}
 
 
@@ -151,7 +170,7 @@ def verify_partner_otp(
 
 
 @router.post("/merchant/send-otp")
-def send_merchant_otp(
+async def send_merchant_otp(
     request: schemas.OTPRequest,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
@@ -169,12 +188,9 @@ def send_merchant_otp(
             ),
         )
 
-    otp_code = str(random.randint(1000, 9999))
+    otp_code = str(secrets.randbelow(9000) + 1000)
+    await _send_login_otp(request.phone, otp_code, "Merchant")
     mock_otp_store[request.phone] = otp_code
-    print(
-        f"🏪 WHATSAPP MESSAGE SENT TO {request.phone}: "
-        f"'Your Tenali Gig Merchant Login OTP is {otp_code}'"
-    )
     return {"message": "OTP sent successfully via WhatsApp"}
 
 
