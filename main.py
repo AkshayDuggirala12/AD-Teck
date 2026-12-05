@@ -40,7 +40,7 @@ ALLOWED_ORIGINS = [
         "http://localhost:3000,http://localhost:8081,http://localhost:8082,"
         "http://localhost:8083,http://localhost:8084,http://localhost:8085,"
         "http://localhost:8086,http://localhost:8000,http://127.0.0.1:8082,"
-        "http://127.0.0.1:8087",
+        "http://127.0.0.1:8087,http://100.85.124.71:3000",
     ).split(",")
     if origin.strip()
 ]
